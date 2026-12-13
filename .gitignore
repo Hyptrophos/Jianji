@@ -1,0 +1,10 @@
+*.apk
+*.jks
+*.keystore
+keystore.properties
+local.properties
+.gradle/
+app/build/
+audit_code.txt
+.idea/
+*.iml

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">简记</string>
+    <string name="widget_name">简记 2×2 收支卡片</string>
+    <string name="widget_description">展示今日支出与预算剩余，一键打开记一笔</string>
+    <string name="accessibility_service_label">简记自动记账助手</string>
+    <string name="accessibility_service_description">仅在微信、支付宝支付完成页读取金额与收款商户用于本地自动记账，绝不上传任何信息。</string>
+    <string name="notification_service_label">简记支付通知监听</string>
+</resources>

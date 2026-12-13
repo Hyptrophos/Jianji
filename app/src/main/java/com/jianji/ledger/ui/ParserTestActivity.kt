@@ -1,0 +1,63 @@
+package com.jianji.ledger.ui
+
+import android.os.Bundle
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import com.jianji.ledger.capture.AutoCaptureCoordinator
+import com.jianji.ledger.capture.parser.BankSmsParser
+import com.jianji.ledger.capture.parser.NotificationBillParser
+import com.jianji.ledger.data.CsvCodec
+import com.jianji.ledger.databinding.ActivityParserTestBinding
+
+class ParserTestActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityParserTestBinding
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityParserTestBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        binding.btnBack.setOnClickListener { finish() }
+
+        binding.btnTestSms.setOnClickListener {
+            val raw = binding.etSampleInput.text?.toString().orEmpty()
+            if (raw.isBlank()) {
+                Toast.makeText(this, "请先粘贴一条短信或通知文本", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val parsed = BankSmsParser.parse("", raw)
+                ?: NotificationBillParser.parse("com.tencent.mm", "微信支付", raw)
+                ?: NotificationBillParser.parse("com.cmbchina.pb", "招商银行", raw)
+
+            if (parsed == null) {
+                binding.tvTestResult.text = "未能识别出有效交易金额或交易关键词，请检查文本格式。"
+            } else {
+                binding.tvTestResult.text = buildString {
+                    appendLine("识别成功：")
+                    appendLine("• 类型：${parsed.type.displayName}")
+                    appendLine("• 金额：¥${CsvCodec.formatCentsPlain(parsed.amountCents)}")
+                    appendLine("• 商户：${parsed.merchant}")
+                    appendLine("• 分类：${parsed.categoryName}")
+                    appendLine("• 账户：${parsed.paymentAccount.ifBlank { "未提取" }}")
+                    appendLine("• 渠道：${parsed.source.badgeLabel}")
+                    appendLine("• 含第三方支付关键词：${if (parsed.mentionsThirdPartyGateway) "是（将自动关联微信/支付宝去重）" else "否"}")
+                    appendLine("• 不计入预算：${if (parsed.excludeFromBudget) "是" else "否"}")
+                }
+            }
+        }
+
+        binding.btnSimulateFlow.setOnClickListener {
+            val raw = binding.etSampleInput.text?.toString().orEmpty().ifBlank {
+                "【招商银行】您尾号1234的储蓄卡12月13日10:36快捷支付（财付通-瑞幸咖啡）支出人民币35.00元，可用余额1280.00元。"
+            }
+            val parsed = BankSmsParser.parse("95555", raw)
+            if (parsed == null) {
+                Toast.makeText(this, "文本无法解析，请调整输入", Toast.LENGTH_SHORT).show()
+            } else {
+                AutoCaptureCoordinator.submitCapturedEvent(this, parsed)
+                Toast.makeText(this, "已触发识别通知，请看状态栏（3秒无操作自动入账）", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+}
