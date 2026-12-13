@@ -115,7 +115,7 @@ class LedgerWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.tvWidgetPrimaryLabel, "今日支出")
             views.setTextViewText(
                 R.id.tvWidgetPrimaryAmount,
-                if (masked) "¥****" else "¥${CsvCodec.formatCentsPlain(todayExpense)}"
+                if (masked) "****" else CsvCodec.formatCentsPlain(todayExpense)
             )
 
             if (targetRule != null && targetRule.limitCents > 0L) {
@@ -129,22 +129,28 @@ class LedgerWidgetProvider : AppWidgetProvider() {
                 }
                 val label = if (remaining < 0L) "${labelPrefix}超支" else "${labelPrefix}剩余"
                 val displayCents = if (remaining < 0L) -remaining else remaining
-                val pct = ((spent * 100L) / targetRule.limitCents).toInt().coerceIn(0, 100)
+                val rawPct = ((spent * 100L) / targetRule.limitCents).toInt()
+                val clampedPct = rawPct.coerceIn(0, 100)
 
                 views.setTextViewText(R.id.tvWidgetSecondaryLabel, label)
                 views.setTextViewText(
                     R.id.tvWidgetSecondaryAmount,
                     if (masked) "¥****" else "¥${CsvCodec.formatCentsPlain(displayCents)}"
                 )
-                views.setViewVisibility(R.id.pbWidgetBudget, View.VISIBLE)
-                views.setProgressBar(R.id.pbWidgetBudget, 100, pct, false)
+                views.setViewVisibility(R.id.layoutWidgetProgress, View.VISIBLE)
+                views.setViewVisibility(R.id.pbWidgetBlue, if (rawPct < 80) View.VISIBLE else View.GONE)
+                views.setViewVisibility(R.id.pbWidgetAmber, if (rawPct in 80..99) View.VISIBLE else View.GONE)
+                views.setViewVisibility(R.id.pbWidgetRed, if (rawPct >= 100) View.VISIBLE else View.GONE)
+                views.setProgressBar(R.id.pbWidgetBlue, 100, clampedPct, false)
+                views.setProgressBar(R.id.pbWidgetAmber, 100, clampedPct, false)
+                views.setProgressBar(R.id.pbWidgetRed, 100, clampedPct, false)
             } else {
                 views.setTextViewText(R.id.tvWidgetSecondaryLabel, "今日收入")
                 views.setTextViewText(
                     R.id.tvWidgetSecondaryAmount,
                     if (masked) "¥****" else "¥${CsvCodec.formatCentsPlain(todayIncome)}"
                 )
-                views.setViewVisibility(R.id.pbWidgetBudget, View.GONE)
+                views.setViewVisibility(R.id.layoutWidgetProgress, View.GONE)
             }
 
             val toggleIntent = Intent(context, LedgerWidgetProvider::class.java).apply {
@@ -167,6 +173,7 @@ class LedgerWidgetProvider : AppWidgetProvider() {
                 openMainIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            views.setOnClickPendingIntent(R.id.widgetRoot, openMainPending)
             views.setOnClickPendingIntent(R.id.btnWidgetViewBills, openMainPending)
 
             val quickAddIntent = Intent(context, AddEditTransactionActivity::class.java).apply {
