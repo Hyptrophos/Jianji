@@ -20,22 +20,23 @@ object WeChatAccessibilityParser {
     private val successMarkers = listOf(
         "支付成功", "付款成功", "支付完成", "付款完成",
         "转账成功", "扣费成功", "免密支付成功",
+        "对方已收款", "已转账",
         "已支付", "已收款", "待对方收款",
         "对方已收钱", "已存入零钱", "你已发出转账", "红包已发出"
     )
 
     private val successRegexes = listOf(
-        Regex("待[^\\n]{1,12}确认收款"),
+        Regex("待[^\\n]{1,12}收款"),
         Regex("已向[^\\n]{1,16}转账")
     )
 
     private val discountNoiseMarkers = listOf(
-        "立减", "满减", "优惠", "代金券", "抵扣", "返现", "随机减"
+        "立减", "满减", "优惠", "代金券", "抵扣", "返现", "随机减", "原价", "订单金额"
     )
 
     private val ignoreExactLines = setOf(
         "完成", "返回", "关闭", "支付成功", "付款成功", "支付完成", "付款完成",
-        "转账成功", "扣费成功", "免密支付成功", "微信支付", "商家小程序",
+        "转账成功", "扣费成功", "免密支付成功", "对方已收款", "已转账", "微信支付", "商家小程序",
         "微信记账本", "收款方", "付款方式", "支付方式", "优惠", "当前状态",
         "转账时间", "收款时间", "立即评价", "查看账单", "消费券", "商家优惠",
         "账单", "更多", "已收款", "待对方收款", "对方已收钱", "已存入零钱", "微信红包"
@@ -90,9 +91,12 @@ object WeChatAccessibilityParser {
             ?: AmountExtractor.extractAmountCents(joined)
             ?: return ParseOutcome(null, "no_amount")
 
-        val isIncome = joined.contains("已收款") ||
-            joined.contains("已存入零钱") ||
-            (joined.contains("收到") && joined.contains("转账"))
+        val joinedWithoutOtherParty = joined
+            .replace("对方已收款", "")
+            .replace("对方已收钱", "")
+        val isIncome = joinedWithoutOtherParty.contains("已收款") ||
+            joinedWithoutOtherParty.contains("已存入零钱") ||
+            (joinedWithoutOtherParty.contains("收到") && joinedWithoutOtherParty.contains("转账"))
 
         val type = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
 

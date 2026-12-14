@@ -176,4 +176,39 @@ class WeChatAccessibilityParserTest {
         assertEquals(4200L, p2.amountCents)
         assertEquals("星巴克", p2.merchant)
     }
+
+    @Test
+    fun parsesShortWaitConfirmOtherPartyReceivedAndSkipsOriginalPrice() {
+        val waitReceive = listOf(
+            "待张三收款",
+            "¥10.00",
+            "完成"
+        )
+        val p1 = WeChatAccessibilityParser.parse("UIPageFragmentActivity", waitReceive)
+        assertNotNull(p1)
+        assertEquals(TransactionType.EXPENSE, p1!!.type)
+        assertEquals(1000L, p1.amountCents)
+
+        val receivedByOther = listOf(
+            "对方已收款",
+            "¥66.00",
+            "完成"
+        )
+        val p2 = WeChatAccessibilityParser.parse("UIPageFragmentActivity", receivedByOther)
+        assertNotNull(p2)
+        assertEquals(TransactionType.EXPENSE, p2!!.type)
+        assertEquals(6600L, p2.amountCents)
+
+        val withOriginalPrice = listOf(
+            "支付成功",
+            "原价 ¥40.00",
+            "麦当劳",
+            "¥35.00",
+            "完成"
+        )
+        val p3 = WeChatAccessibilityParser.parse("WalletOrderInfoNewUI", withOriginalPrice)
+        assertNotNull(p3)
+        assertEquals(3500L, p3!!.amountCents)
+        assertEquals("麦当劳", p3.merchant)
+    }
 }

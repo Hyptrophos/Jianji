@@ -5,16 +5,21 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.annotation.RequiresApi
 import com.jianji.ledger.capture.parser.AlipayAccessibilityParser
 import com.jianji.ledger.capture.parser.WeChatAccessibilityParser
+import com.jianji.ledger.capture.parser.WeChatOcrPolicy
 import com.jianji.ledger.data.AppPreferences
 import com.jianji.ledger.data.CsvCodec
+import com.jianji.ledger.model.ParsedBillEvent
 
 class PaymentAccessibilityService : AccessibilityService() {
 
@@ -24,6 +29,8 @@ class PaymentAccessibilityService : AccessibilityService() {
     private var lastScanTimeMs = 0L
     private var lastSignature = ""
     private var lastSignatureTimeMs = 0L
+    private var lastCaptureSuccessMs = 0L
+    private var lastOcrAttemptMs = 0L
     private var lastDiagLine = ""
     private var lastDiagTimeMs = 0L
 
@@ -41,6 +48,15 @@ class PaymentAccessibilityService : AccessibilityService() {
         scanPackage(pkg)
     }
 
+    private var ocrSettleWindow: String? = null
+    private val ocrSettleRunnable = Runnable {
+        val expectedWindow = ocrSettleWindow ?: return@Runnable
+        ocrSettleWindow = null
+        if (lastWindowClassByPkg[PKG_WECHAT] == expectedWindow) {
+            scanPackage(PKG_WECHAT)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         onCreateCount++
@@ -56,17 +72,20 @@ class PaymentAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         isServiceConnected = false
         clearPendingCallbacks()
+        WeChatOcrEngine.releaseNow()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         isServiceConnected = false
         clearPendingCallbacks()
+        WeChatOcrEngine.releaseNow()
         super.onDestroy()
     }
 
     override fun onInterrupt() {
         clearPendingCallbacks()
+        WeChatOcrEngine.releaseNow()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -94,12 +113,23 @@ class PaymentAccessibilityService : AccessibilityService() {
             }
             mainHandler.removeCallbacks(trailingScanRunnable)
             trailingScanPkg = null
+            mainHandler.removeCallbacks(ocrSettleRunnable)
+            ocrSettleWindow = null
+
             scanPackage(pkg)
 
             // Re-scan shortly after window state transitions so asynchronously inflated pages are captured.
             mainHandler.removeCallbacks(followupScanRunnable)
             followupScanPkg = pkg
             mainHandler.postDelayed(followupScanRunnable, POST_STATE_FOLLOWUP_MS)
+
+            if (pkg == PKG_WECHAT) {
+                val activeWin = lastWindowClassByPkg[PKG_WECHAT].orEmpty()
+                if (WeChatOcrPolicy.isOcrCandidateWindow(activeWin)) {
+                    ocrSettleWindow = activeWin
+                    mainHandler.postDelayed(ocrSettleRunnable, OCR_SETTLE_DELAY_MS)
+                }
+            }
             return
         }
 
@@ -126,7 +156,7 @@ class PaymentAccessibilityService : AccessibilityService() {
         val windowClass = lastWindowClassByPkg[pkg].orEmpty()
         val shortWin = windowClass.substringAfterLast('.').ifBlank { "unknown" }
 
-        // Never inspect or log inside WeChat chat rooms.
+        // Never inspect, screenshot, or log inside WeChat chat rooms.
         if (pkg == PKG_WECHAT && windowClass.contains("ChattingUI", ignoreCase = true)) {
             return
         }
@@ -152,8 +182,6 @@ class PaymentAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (roots.isEmpty()) return
-
         val texts = ArrayList<String>(64)
         try {
             for (r in roots) {
@@ -169,7 +197,17 @@ class PaymentAccessibilityService : AccessibilityService() {
 
         if (texts.isEmpty()) {
             if (pkg == PKG_WECHAT) {
-                recordDiagThrottled("微信无障碍", "界面节点为空 [win=$shortWin]", now)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    WeChatOcrPolicy.isOcrCandidateWindow(windowClass)
+                ) {
+                    val withinSuccessCooldown = now - lastCaptureSuccessMs < 5_000L
+                    val withinOcrCooldown = now - lastOcrAttemptMs < OCR_MIN_INTERVAL_MS
+                    if (!withinSuccessCooldown && !withinOcrCooldown && !WeChatOcrEngine.isBusy()) {
+                        triggerWeChatOcr(windowClass, shortWin)
+                    }
+                } else {
+                    recordDiagThrottled("微信无障碍", "界面节点为空 [win=$shortWin]", now)
+                }
             }
             return
         }
@@ -178,19 +216,7 @@ class PaymentAccessibilityService : AccessibilityService() {
             PKG_WECHAT -> {
                 val outcome = WeChatAccessibilityParser.parseWithReason(windowClass, texts, now)
                 if (outcome.event == null) {
-                    val isChatContent = texts.any { it.contains("按住 说话") || it.contains("切换到键盘") }
-                    val hasPayCue = !isChatContent && texts.any { line ->
-                        line.contains("支付") || line.contains("付款") || line.contains("转账") ||
-                            line.contains("收款") || line.contains("扣费") || line.contains("¥") || line.contains("￥")
-                    }
-                    if (hasPayCue) {
-                        val preview = texts.take(6).joinToString("|").take(60)
-                        recordDiagThrottled(
-                            "微信无障碍",
-                            "未命中(${outcome.reason}) [win=$shortWin, nodes=${texts.size}, preview=$preview]",
-                            now
-                        )
-                    }
+                    logRejectedTexts("微信无障碍", outcome.reason, shortWin, texts, now)
                 }
                 outcome.event
             }
@@ -198,20 +224,104 @@ class PaymentAccessibilityService : AccessibilityService() {
             else -> null
         } ?: return
 
+        val channel = if (pkg == PKG_WECHAT) "微信无障碍" else "支付宝无障碍"
+        submitParsedBill(pkg, shortWin, channel, parsed, now)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun triggerWeChatOcr(expectedWindowClass: String, shortWin: String) {
+        lastOcrAttemptMs = System.currentTimeMillis()
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        WeChatOcrEngine.recognizeHardwareBuffer(
+                            hardwareBuffer = screenshot.hardwareBuffer,
+                            colorSpace = screenshot.colorSpace
+                        ) { ocrLines, error ->
+                            val now = System.currentTimeMillis()
+                            if (error != null) {
+                                recordDiagThrottled("微信OCR", "识别异常: $error [win=$shortWin]", now)
+                                return@recognizeHardwareBuffer
+                            }
+                            if (ocrLines.isEmpty()) {
+                                recordDiagThrottled("微信OCR", "截屏无文字 [win=$shortWin]", now)
+                                return@recognizeHardwareBuffer
+                            }
+                            val outcome = WeChatAccessibilityParser.parseWithReason(expectedWindowClass, ocrLines, now)
+                            if (outcome.event != null) {
+                                submitParsedBill(PKG_WECHAT, shortWin, "微信OCR", outcome.event, now)
+                            } else {
+                                logRejectedTexts("微信OCR", outcome.reason, shortWin, ocrLines, now)
+                            }
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        recordDiagThrottled(
+                            "微信OCR",
+                            "截屏跳过/失败 (code=$errorCode) [win=$shortWin]",
+                            System.currentTimeMillis()
+                        )
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            recordDiagThrottled(
+                "微信OCR",
+                "截屏调用异常 (${t.message ?: t.javaClass.simpleName}) [win=$shortWin]",
+                System.currentTimeMillis()
+            )
+        }
+    }
+
+    private fun submitParsedBill(
+        pkg: String,
+        shortWin: String,
+        channel: String,
+        parsed: ParsedBillEvent,
+        now: Long
+    ) {
         val sig = "${parsed.source.code}|${parsed.type.code}|${parsed.amountCents}|${parsed.merchant}"
         if (sig == lastSignature && now - lastSignatureTimeMs < 5_000L) {
             return
         }
         lastSignature = sig
         lastSignatureTimeMs = now
+        if (pkg == PKG_WECHAT) {
+            lastCaptureSuccessMs = now
+        }
 
-        val channel = if (pkg == PKG_WECHAT) "微信无障碍" else "支付宝无障碍"
         CaptureDiagnostics.record(
             channel,
             "识别成功 ${parsed.type.displayName} ¥${CsvCodec.formatCentsPlain(parsed.amountCents)} (${parsed.merchant}) [win=$shortWin]"
         )
 
         AutoCaptureCoordinator.submitCapturedEvent(this, parsed)
+    }
+
+    private fun logRejectedTexts(
+        channel: String,
+        reason: String,
+        shortWin: String,
+        lines: List<String>,
+        now: Long
+    ) {
+        val isChatContent = lines.any { it.contains("按住 说话") || it.contains("切换到键盘") }
+        val hasPayCue = !isChatContent && lines.any { line ->
+            line.contains("支付") || line.contains("付款") || line.contains("转账") ||
+                line.contains("收款") || line.contains("扣费") || line.contains("¥") || line.contains("￥")
+        }
+        if (hasPayCue) {
+            val preview = lines.take(6).joinToString("|").take(60)
+            recordDiagThrottled(
+                channel,
+                "未命中($reason) [win=$shortWin, lines=${lines.size}, preview=$preview]",
+                now
+            )
+        }
     }
 
     private fun recordDiagThrottled(channel: String, message: String, now: Long) {
@@ -224,8 +334,10 @@ class PaymentAccessibilityService : AccessibilityService() {
     private fun clearPendingCallbacks() {
         mainHandler.removeCallbacks(trailingScanRunnable)
         mainHandler.removeCallbacks(followupScanRunnable)
+        mainHandler.removeCallbacks(ocrSettleRunnable)
         trailingScanPkg = null
         followupScanPkg = null
+        ocrSettleWindow = null
     }
 
     private fun collectTexts(
@@ -269,6 +381,8 @@ class PaymentAccessibilityService : AccessibilityService() {
 
         private const val SCAN_THROTTLE_MS = 300L
         private const val POST_STATE_FOLLOWUP_MS = 320L
+        private const val OCR_SETTLE_DELAY_MS = 650L
+        private const val OCR_MIN_INTERVAL_MS = 1_200L
         private const val MAX_DEPTH = 28
         private const val MAX_TEXTS = 180
 
