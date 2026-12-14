@@ -131,7 +131,7 @@
                     android:background="?attr/selectableItemBackground"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="18dp"
-                    android:text="导入数据 (CSV)  >"
+                    android:text="导入账单（支持简记 / 微信 / 支付宝）  >"
                     android:textColor="@color/text_primary"
                     android:textSize="15sp" />
             </LinearLayout>
@@ -184,11 +184,12 @@
             </LinearLayout>
 
             <TextView
+                android:id="@+id/tvAppVersion"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
                 android:gravity="center"
-                android:text="简记 v1.0.0 · 零网络权限 · 纯本地离线记账"
+                android:text="简记 v1.0.6 · 零网络权限 · 纯本地离线记账"
                 android:textColor="@color/text_hint"
                 android:textSize="12sp" />
         </LinearLayout>

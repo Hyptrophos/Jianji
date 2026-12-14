@@ -192,7 +192,7 @@ object TransactionDeduplicator {
         return ""
     }
 
-    private fun hasConcreteMerchantConflict(m1: String, m2: String): Boolean {
+    internal fun hasConcreteMerchantConflict(m1: String, m2: String): Boolean {
         if (!isConcreteMerchant(m1) || !isConcreteMerchant(m2)) return false
         return !merchantsExplicitlyMatch(m1, m2)
     }

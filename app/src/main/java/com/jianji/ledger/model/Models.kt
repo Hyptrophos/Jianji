@@ -35,6 +35,8 @@ enum class CaptureSource(
     ALIPAY_ACCESSIBILITY("ALIPAY_A11Y", "支付宝自动记账", 90),
     WECHAT_NOTIFICATION("WECHAT_NOTIF", "微信自动记账", 70),
     ALIPAY_NOTIFICATION("ALIPAY_NOTIF", "支付宝自动记账", 70),
+    WECHAT_IMPORT("WECHAT_IMPORT", "微信账单导入", 80),
+    ALIPAY_IMPORT("ALIPAY_IMPORT", "支付宝账单导入", 80),
     BANK_NOTIFICATION("BANK_NOTIF", "银行通知记账", 50),
     BANK_SMS("BANK_SMS", "短信自动记账", 30);
 
@@ -43,6 +45,9 @@ enum class CaptureSource(
             this == WECHAT_NOTIFICATION ||
             this == ALIPAY_ACCESSIBILITY ||
             this == ALIPAY_NOTIFICATION
+
+    fun isImportSource(): Boolean =
+        this == WECHAT_IMPORT || this == ALIPAY_IMPORT
 
     fun isBankChannel(): Boolean =
         this == BANK_NOTIFICATION || this == BANK_SMS

@@ -42,56 +42,9 @@ object CsvCodec {
         val clean = csvText.removePrefix("\uFEFF")
         val rows = parseCsvRows(clean)
         if (rows.isEmpty()) return emptyList()
-
-        val result = mutableListOf<TransactionRecord>()
-        val startIndex = if (rows.first().firstOrNull()?.contains("时间") == true) 1 else 0
-        for (i in startIndex until rows.size) {
-            val cols = rows[i]
-            if (cols.size < 4) continue
-            val timeStr = cols[0].trim()
-            val typeStr = cols[1].trim()
-            val amountStr = cols[2].trim()
-            val category = cols[3].trim().ifEmpty { "消费" }
-            val merchant = cols.getOrNull(4)?.trim().orEmpty()
-            val note = cols.getOrNull(5)?.trim().orEmpty()
-            val sourceLabel = cols.getOrNull(6)?.trim().orEmpty()
-            val account = cols.getOrNull(7)?.trim().orEmpty()
-            val excludeStr = cols.getOrNull(8)?.trim().orEmpty()
-
-            val timestamp = parseTime(timeStr) ?: continue
-            val cents = parseCents(amountStr) ?: continue
-            if (cents <= 0L) continue
-
-            val type = when (typeStr) {
-                "收入", "INCOME" -> TransactionType.INCOME
-                "其他", "OTHER" -> TransactionType.OTHER
-                else -> TransactionType.EXPENSE
-            }
-            val source = when {
-                sourceLabel.contains("微信") -> CaptureSource.WECHAT_ACCESSIBILITY
-                sourceLabel.contains("支付宝") -> CaptureSource.ALIPAY_ACCESSIBILITY
-                sourceLabel.contains("银行通知") -> CaptureSource.BANK_NOTIFICATION
-                sourceLabel.contains("短信") -> CaptureSource.BANK_SMS
-                else -> CaptureSource.MANUAL
-            }
-            val exclude = excludeStr == "是" || excludeStr.equals("true", true) || excludeStr == "1"
-
-            result.add(
-                TransactionRecord(
-                    type = type,
-                    amountCents = cents,
-                    categoryName = category,
-                    merchant = merchant,
-                    note = note,
-                    source = source,
-                    mergedSources = listOf(source),
-                    paymentAccount = account,
-                    timestampMs = timestamp,
-                    excludeFromBudget = exclude
-                )
-            )
-        }
-        return result
+        return runCatching {
+            BillImportParser.parseTable(rows).records
+        }.getOrDefault(emptyList())
     }
 
     fun formatCentsPlain(cents: Long): String {
@@ -99,27 +52,46 @@ object CsvCodec {
         return abs.setScale(2, RoundingMode.HALF_UP).toPlainString()
     }
 
-    private fun parseCents(raw: String): Long? {
-        val normalized = raw.replace("¥", "").replace("￥", "").replace(",", "").trim()
+    internal fun parseCents(raw: String): Long? {
+        val normalized = raw
+            .replace("¥", "")
+            .replace("￥", "")
+            .replace(",", "")
+            .replace("元", "")
+            .replace("+", "")
+            .replace("-", "")
+            .replace("\t", "")
+            .replace(" ", "")
+            .trim()
+        if (normalized.isEmpty()) return null
         return runCatching {
-            BigDecimal(normalized).movePointRight(2).setScale(0, RoundingMode.HALF_UP).toLong()
+            BigDecimal(normalized).abs().movePointRight(2).setScale(0, RoundingMode.HALF_UP).toLong()
         }.getOrNull()
     }
 
-    private fun parseTime(raw: String): Long? {
-        if (raw.isEmpty()) return null
+    internal fun parseTime(raw: String): Long? {
+        val cleaned = raw.replace('\u00A0', ' ').replace("\t", "").trim()
+        if (cleaned.isEmpty()) return null
         val patterns = listOf(
             "yyyy-MM-dd HH:mm:ss",
             "yyyy/MM/dd HH:mm:ss",
+            "yyyy-M-d H:mm:ss",
+            "yyyy/M/d H:mm:ss",
             "yyyy-MM-dd HH:mm",
-            "yyyy-MM-dd"
+            "yyyy/MM/dd HH:mm",
+            "yyyy-M-d H:mm",
+            "yyyy/M/d H:mm",
+            "yyyy-MM-dd",
+            "yyyy/MM/dd",
+            "yyyy-M-d",
+            "yyyy/M/d"
         )
         for (p in patterns) {
             val fmt = SimpleDateFormat(p, Locale.CHINA)
-            val parsed = runCatching { fmt.parse(raw)?.time }.getOrNull()
+            val parsed = runCatching { fmt.parse(cleaned)?.time }.getOrNull()
             if (parsed != null) return parsed
         }
-        return raw.toLongOrNull()
+        return cleaned.toLongOrNull()
     }
 
     private fun escapeCsv(value: String): String {
@@ -128,7 +100,7 @@ object CsvCodec {
         return "\"${value.replace("\"", "\"\"")}\""
     }
 
-    private fun parseCsvRows(text: String): List<List<String>> {
+    internal fun parseCsvRows(text: String): List<List<String>> {
         val rows = mutableListOf<List<String>>()
         var currentRow = mutableListOf<String>()
         val field = StringBuilder()

@@ -3,20 +3,26 @@ package com.jianji.ledger.ui
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.jianji.ledger.data.BillImportException
+import com.jianji.ledger.data.BillImportParser
 import com.jianji.ledger.data.CsvCodec
 import com.jianji.ledger.data.LedgerRepository
+import com.jianji.ledger.data.XlsxSheetReader
 import com.jianji.ledger.databinding.ActivitySettingsBinding
 import com.jianji.ledger.widget.LedgerWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -25,6 +31,13 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
     private lateinit var repo: LedgerRepository
+
+    private data class ImportSummary(
+        val formatName: String,
+        val totalRecognized: Int,
+        val inserted: Int,
+        val skippedInvalidStatus: Int
+    )
 
     private val exportCsvLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -48,28 +61,57 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-    private val importCsvLauncher =
+    private val importBillLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@registerForActivityResult
             lifecycleScope.launch(Dispatchers.IO) {
                 val result = runCatching {
-                    val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                        it.readText()
-                    }.orEmpty()
-                    val parsed = CsvCodec.decode(text)
-                    val inserted = repo.insertAllImported(parsed)
+                    val bytes = readUriBytesBounded(uri, XlsxSheetReader.MAX_ENTRY_BYTES)
+                    val displayName = resolveDisplayName(uri)
+                    val parsed = BillImportParser.importBytes(bytes, displayName)
+                    val inserted = repo.insertAllImported(parsed.records)
                     LedgerWidgetProvider.refreshAll(this@SettingsActivity)
-                    parsed.size to inserted
+                    ImportSummary(
+                        formatName = parsed.format.displayName,
+                        totalRecognized = parsed.records.size,
+                        inserted = inserted,
+                        skippedInvalidStatus = parsed.skippedInvalidStatus
+                    )
                 }
                 withContext(Dispatchers.Main) {
-                    result.onSuccess { (total, inserted) ->
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            "识别 $total 条，成功导入 $inserted 条",
-                            Toast.LENGTH_LONG
-                        ).show()
+                    if (isFinishing || isDestroyed) return@withContext
+                    result.onSuccess { summary ->
+                        val duplicates = (summary.totalRecognized - summary.inserted).coerceAtLeast(0)
+                        val message = buildString {
+                            append("识别格式：").append(summary.formatName).append('\n')
+                            append("识别有效记录：").append(summary.totalRecognized).append(" 条\n")
+                            append("成功导入新账单：").append(summary.inserted).append(" 条\n")
+                            append("跳过重复账单：").append(duplicates).append(" 条")
+                            if (summary.skippedInvalidStatus > 0) {
+                                append("\n跳过失败/已关闭交易：").append(summary.skippedInvalidStatus).append(" 条")
+                            }
+                        }
+                        AlertDialog.Builder(this@SettingsActivity)
+                            .setTitle("账单导入完成")
+                            .setMessage(message)
+                            .setPositiveButton("确定", null)
+                            .show()
                     }.onFailure { err ->
-                        Toast.makeText(this@SettingsActivity, "导入失败：${err.message}", Toast.LENGTH_SHORT).show()
+                        val title = when (err) {
+                            is BillImportException.EncryptedZip -> "压缩包需要解压密码"
+                            is BillImportException.FileTooLarge -> "文件过大"
+                            is BillImportException.UnsupportedFormat -> "暂不支持该文件格式"
+                            else -> "导入失败"
+                        }
+                        val msg = when (err) {
+                            is BillImportException -> err.message ?: "无法解析该文件"
+                            else -> "解析账单时出现异常：${err.message ?: "未知错误"}"
+                        }
+                        AlertDialog.Builder(this@SettingsActivity)
+                            .setTitle(title)
+                            .setMessage(msg)
+                            .setPositiveButton("知道了", null)
+                            .show()
                     }
                 }
             }
@@ -80,6 +122,11 @@ class SettingsActivity : AppCompatActivity() {
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
         repo = LedgerRepository.getInstance(this)
+
+        val versionName = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "1.0.6" }
+        binding.tvAppVersion.text = "简记 v$versionName · 零网络权限 · 纯本地离线记账"
 
         binding.btnBack.setOnClickListener { finish() }
         binding.rowAutoTrack.setOnClickListener {
@@ -106,9 +153,42 @@ class SettingsActivity : AppCompatActivity() {
                 .show()
         }
         binding.rowImportCsv.setOnClickListener {
-            importCsvLauncher.launch(arrayOf("text/*", "text/csv", "application/csv"))
+            importBillLauncher.launch(arrayOf("*/*"))
         }
         binding.btnAddWidget.setOnClickListener { requestPinWidget() }
+    }
+
+    private fun readUriBytesBounded(uri: Uri, maxBytes: Int): ByteArray {
+        val stream = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("无法读取所选文件")
+        stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw BillImportException.FileTooLarge()
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) return cursor.getString(idx).orEmpty()
+                    }
+                }
+        }
+        return uri.lastPathSegment.orEmpty()
     }
 
     private fun requestPinWidget() {

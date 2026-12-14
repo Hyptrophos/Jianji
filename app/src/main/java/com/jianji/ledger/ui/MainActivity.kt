@@ -155,7 +155,7 @@ class MainActivity : AppCompatActivity() {
                     0L
                 }
 
-                val all = repo.getAllTransactions(500)
+                val all = repo.getAllTransactions(2000)
 
                 val reportRecords = if (tabSnapshot == 1) {
                     val (rStart, rEnd) = BudgetEngine.periodRange(periodSnapshot, now)

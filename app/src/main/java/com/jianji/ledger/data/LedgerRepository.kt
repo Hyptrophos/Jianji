@@ -400,23 +400,23 @@ class LedgerRepository private constructor(
     @Synchronized
     fun insertAllImported(records: List<TransactionRecord>): Int {
         if (records.isEmpty()) return 0
-        val existingSignatures = getAllTransactions(5000).map {
-            "${it.timestampMs}|${it.type.code}|${it.amountCents}|${it.categoryName}"
-        }.toHashSet()
+        val minTs = records.minOf { it.timestampMs } - 180_000L
+        val maxTs = records.maxOf { it.timestampMs } + 180_000L
+        val existing = getTransactionsInRange(minTs, maxTs)
+        val deduped = BillImportParser.filterNewRecords(records, existing)
+        if (deduped.toInsert.isEmpty()) return 0
+
         val db = dbHelper.writableDatabase
         var inserted = 0
         db.beginTransaction()
         try {
-            for (record in records) {
-                val sig = "${record.timestampMs}|${record.type.code}|${record.amountCents}|${record.categoryName}"
-                if (existingSignatures.add(sig)) {
-                    db.insert(
-                        TABLE_TRANSACTIONS,
-                        null,
-                        toContentValues(record.copy(status = RecordStatus.COMMITTED))
-                    )
-                    inserted++
-                }
+            for (record in deduped.toInsert) {
+                db.insert(
+                    TABLE_TRANSACTIONS,
+                    null,
+                    toContentValues(record.copy(status = RecordStatus.COMMITTED))
+                )
+                inserted++
             }
             db.setTransactionSuccessful()
         } finally {
