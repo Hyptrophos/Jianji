@@ -25,6 +25,7 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lastWindowClassByPkg = HashMap<String, String>()
+    private var lastForegroundPkg: String = ""
 
     private var lastScanTimeMs = 0L
     private var lastSignature = ""
@@ -91,6 +92,14 @@ class PaymentAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
+        val rawClass = event.className?.toString().orEmpty()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            pkg != "com.android.systemui" &&
+            !rawClass.startsWith("android.widget.") &&
+            !rawClass.startsWith("android.view.")
+        ) {
+            lastForegroundPkg = pkg
+        }
         if (pkg != PKG_WECHAT && pkg != PKG_ALIPAY) return
 
         if (pkg == PKG_WECHAT) {
@@ -103,7 +112,6 @@ class PaymentAccessibilityService : AccessibilityService() {
         if (pkg == PKG_WECHAT && !prefs.autoWeChatAccessibility) return
         if (pkg == PKG_ALIPAY && !prefs.autoAlipayAccessibility) return
 
-        val rawClass = event.className?.toString().orEmpty()
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (rawClass.isNotEmpty() &&
                 !rawClass.startsWith("android.widget.") &&
@@ -197,15 +205,10 @@ class PaymentAccessibilityService : AccessibilityService() {
 
         if (texts.isEmpty()) {
             if (pkg == PKG_WECHAT) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    WeChatOcrPolicy.isOcrCandidateWindow(windowClass)
+                val triggered = maybeTriggerWeChatOcr(windowClass, shortWin, now)
+                if (!triggered && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                        !WeChatOcrPolicy.isOcrCandidateWindow(windowClass))
                 ) {
-                    val withinSuccessCooldown = now - lastCaptureSuccessMs < 5_000L
-                    val withinOcrCooldown = now - lastOcrAttemptMs < OCR_MIN_INTERVAL_MS
-                    if (!withinSuccessCooldown && !withinOcrCooldown && !WeChatOcrEngine.isBusy()) {
-                        triggerWeChatOcr(windowClass, shortWin)
-                    }
-                } else {
                     recordDiagThrottled("微信无障碍", "界面节点为空 [win=$shortWin]", now)
                 }
             }
@@ -217,6 +220,11 @@ class PaymentAccessibilityService : AccessibilityService() {
                 val outcome = WeChatAccessibilityParser.parseWithReason(windowClass, texts, now)
                 if (outcome.event == null) {
                     logRejectedTexts("微信无障碍", outcome.reason, shortWin, texts, now)
+                    // Some WeChat builds expose partial labels but omit amount or terminal status.
+                    // Trigger OCR fallback only for incomplete payment-result text; chat/history blockers stay excluded.
+                    if (outcome.reason == "no_success_marker" || outcome.reason == "no_amount") {
+                        maybeTriggerWeChatOcr(windowClass, shortWin, now)
+                    }
                 }
                 outcome.event
             }
@@ -228,6 +236,38 @@ class PaymentAccessibilityService : AccessibilityService() {
         submitParsedBill(pkg, shortWin, channel, parsed, now)
     }
 
+    private fun maybeTriggerWeChatOcr(windowClass: String, shortWin: String, now: Long): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            !WeChatOcrPolicy.isOcrCandidateWindow(windowClass)
+        ) {
+            return false
+        }
+        val withinSuccessCooldown = now - lastCaptureSuccessMs < 5_000L
+        val withinOcrCooldown = now - lastOcrAttemptMs < OCR_MIN_INTERVAL_MS
+        if (!withinSuccessCooldown && !withinOcrCooldown && !WeChatOcrEngine.isBusy()) {
+            triggerWeChatOcr(windowClass, shortWin)
+            return true
+        }
+        return false
+    }
+
+    private fun isStillExpectedWeChatWindow(expectedWindowClass: String): Boolean {
+        if (lastWindowClassByPkg[PKG_WECHAT] != expectedWindowClass) return false
+        if (lastForegroundPkg.isNotEmpty() && lastForegroundPkg != PKG_WECHAT) return false
+        val root = runCatching { rootInActiveWindow }.getOrNull()
+        if (root != null) {
+            val activePkg = try {
+                root.packageName?.toString()
+            } finally {
+                safeRecycle(root)
+            }
+            if (!activePkg.isNullOrEmpty() && activePkg != PKG_WECHAT) {
+                return false
+            }
+        }
+        return true
+    }
+
     @RequiresApi(Build.VERSION_CODES.R)
     private fun triggerWeChatOcr(expectedWindowClass: String, shortWin: String) {
         lastOcrAttemptMs = System.currentTimeMillis()
@@ -237,6 +277,16 @@ class PaymentAccessibilityService : AccessibilityService() {
                 mainExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
+                        // Discard stale screenshot before OCR if user has already left the expected WeChat window.
+                        if (!isStillExpectedWeChatWindow(expectedWindowClass)) {
+                            runCatching { screenshot.hardwareBuffer.close() }
+                            recordDiagThrottled(
+                                "微信OCR",
+                                "界面已切换，丢弃过期截屏 [win=$shortWin]",
+                                System.currentTimeMillis()
+                            )
+                            return
+                        }
                         WeChatOcrEngine.recognizeHardwareBuffer(
                             hardwareBuffer = screenshot.hardwareBuffer,
                             colorSpace = screenshot.colorSpace

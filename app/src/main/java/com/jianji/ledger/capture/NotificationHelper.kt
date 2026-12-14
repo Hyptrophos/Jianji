@@ -192,7 +192,8 @@ object NotificationHelper {
         } else {
             "剩余 ¥${CsvCodec.formatCentsPlain(remainingCents)}"
         }
-        val content = "已支出 ¥$spentStr / 预算 ¥$limitStr，$remainDesc"
+        val spendingLabel = if (trigger.useNetExpense) "净支出" else "已支出"
+        val content = "$spendingLabel ¥$spentStr / 预算 ¥$limitStr，$remainDesc"
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

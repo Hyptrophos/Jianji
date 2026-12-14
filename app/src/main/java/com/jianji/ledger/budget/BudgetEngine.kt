@@ -11,7 +11,8 @@ data class BudgetAlertTrigger(
     val thresholdPercent: Int,
     val actualPercent: Int,
     val spentCents: Long,
-    val limitCents: Long
+    val limitCents: Long,
+    val useNetExpense: Boolean = false
 )
 
 object BudgetEngine {
@@ -107,7 +108,8 @@ object BudgetEngine {
                     thresholdPercent = highest,
                     actualPercent = usage,
                     spentCents = spent,
-                    limitCents = rule.limitCents
+                    limitCents = rule.limitCents,
+                    useNetExpense = config.useNetExpense
                 )
             )
         }

@@ -33,6 +33,8 @@ class BudgetEngineTest {
         assertEquals(2, triggers.size)
         assertEquals(80, triggers.first { it.periodType == BudgetPeriodType.DAILY }.thresholdPercent)
         assertEquals(100, triggers.first { it.periodType == BudgetPeriodType.WEEKLY }.thresholdPercent)
+        assertEquals(false, triggers.first { it.periodType == BudgetPeriodType.DAILY }.useNetExpense)
+        assertEquals(false, triggers.first { it.periodType == BudgetPeriodType.WEEKLY }.useNetExpense)
 
         // Marking 80 as fired should not re-fire 80 or lower 50 on next expense at 95%
         val dailyKey = BudgetEngine.periodKey(BudgetPeriodType.DAILY, 1_700_000_000_000L)
@@ -115,5 +117,6 @@ class BudgetEngineTest {
         assertEquals(1, triggers80.size)
         assertEquals(BudgetPeriodType.MONTHLY, triggers80[0].periodType)
         assertEquals(80, triggers80[0].thresholdPercent)
+        assertEquals(true, triggers80[0].useNetExpense)
     }
 }

@@ -27,6 +27,7 @@ object WeChatOcrEngine {
     private const val IDLE_RELEASE_MS = 30_000L
 
     private val inFlight = AtomicBoolean(false)
+    private val releaseRequested = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val recognizerLock = Any()
 
@@ -34,10 +35,12 @@ object WeChatOcrEngine {
     private var recognizer: TextRecognizer? = null
 
     private val idleReleaseRunnable = Runnable {
-        if (inFlight.get()) {
-            scheduleIdleRelease()
-        } else {
-            closeRecognizer()
+        synchronized(recognizerLock) {
+            if (inFlight.get()) {
+                scheduleIdleRelease()
+            } else {
+                closeRecognizerLocked()
+            }
         }
     }
 
@@ -49,13 +52,22 @@ object WeChatOcrEngine {
         colorSpace: ColorSpace?,
         onResult: (lines: List<String>, error: String?) -> Unit
     ) {
-        if (!inFlight.compareAndSet(false, true)) {
+        val acquired = synchronized(recognizerLock) {
+            if (inFlight.compareAndSet(false, true)) {
+                releaseRequested.set(false)
+                true
+            } else {
+                false
+            }
+        }
+        if (!acquired) {
             runCatching { hardwareBuffer.close() }
             onResult(emptyList(), "busy")
             return
         }
 
         var bitmapForOcr: Bitmap? = null
+        var intermediateBitmap: Bitmap? = null
         try {
             val hwBitmap = try {
                 Bitmap.wrapHardwareBuffer(hardwareBuffer, colorSpace)
@@ -64,7 +76,7 @@ object WeChatOcrEngine {
             }
 
             if (hwBitmap == null) {
-                inFlight.set(false)
+                finishRequest(null)
                 onResult(emptyList(), "wrap_null")
                 return
             }
@@ -76,7 +88,7 @@ object WeChatOcrEngine {
             }
 
             if (swBitmap == null) {
-                inFlight.set(false)
+                finishRequest(null)
                 onResult(emptyList(), "copy_null")
                 return
             }
@@ -97,6 +109,7 @@ object WeChatOcrEngine {
                 throw t
             }
 
+            intermediateBitmap = croppedBitmap
             bitmapForOcr = if (croppedBitmap.width > MAX_OCR_WIDTH_PX) {
                 val targetHeight = ((croppedBitmap.height.toLong() * MAX_OCR_WIDTH_PX) / croppedBitmap.width)
                     .toInt()
@@ -105,22 +118,32 @@ object WeChatOcrEngine {
                 if (resized !== croppedBitmap) {
                     runCatching { croppedBitmap.recycle() }
                 }
+                intermediateBitmap = resized
                 resized
             } else {
                 croppedBitmap
             }
+            intermediateBitmap = null
         } catch (t: Throwable) {
-            bitmapForOcr?.let { runCatching { it.recycle() } }
-            inFlight.set(false)
+            finishRequest(bitmapForOcr ?: intermediateBitmap)
             onResult(emptyList(), t.message ?: t.javaClass.simpleName)
             return
         }
 
-        val readyBitmap = bitmapForOcr
+        val readyBitmap = bitmapForOcr ?: run {
+            finishRequest(null)
+            onResult(emptyList(), "bitmap_unavailable")
+            return
+        }
 
         cancelIdleRelease()
-        val client = getOrCreateRecognizer()
         try {
+            val client = getOrCreateRecognizerIfActive()
+            if (client == null) {
+                finishRequest(readyBitmap)
+                onResult(emptyList(), "released")
+                return
+            }
             val image = InputImage.fromBitmap(readyBitmap, 0)
             client.process(image).addOnCompleteListener { task ->
                 try {
@@ -149,29 +172,52 @@ object WeChatOcrEngine {
                         onResult(emptyList(), err)
                     }
                 } finally {
-                    runCatching { readyBitmap.recycle() }
-                    inFlight.set(false)
-                    scheduleIdleRelease()
+                    finishRequest(readyBitmap)
                 }
             }
         } catch (t: Throwable) {
-            runCatching { readyBitmap.recycle() }
-            inFlight.set(false)
-            scheduleIdleRelease()
+            finishRequest(readyBitmap)
             onResult(emptyList(), t.message ?: t.javaClass.simpleName)
         }
     }
 
     fun releaseNow() {
         cancelIdleRelease()
-        closeRecognizer()
+        synchronized(recognizerLock) {
+            if (inFlight.get()) {
+                // Do not close a native recognizer while ML Kit is still using it.
+                releaseRequested.set(true)
+            } else {
+                releaseRequested.set(false)
+                closeRecognizerLocked()
+            }
+        }
     }
 
-    private fun getOrCreateRecognizer(): TextRecognizer {
-        return recognizer ?: synchronized(recognizerLock) {
-            recognizer ?: TextRecognition.getClient(
-                ChineseTextRecognizerOptions.Builder().build()
-            ).also { recognizer = it }
+    private fun finishRequest(bitmap: Bitmap?) {
+        bitmap?.let { runCatching { it.recycle() } }
+        val shouldClose = synchronized(recognizerLock) {
+            inFlight.set(false)
+            val close = releaseRequested.getAndSet(false)
+            if (close) closeRecognizerLocked()
+            close
+        }
+        if (shouldClose) {
+            cancelIdleRelease()
+        } else {
+            scheduleIdleRelease()
+        }
+    }
+
+    private fun getOrCreateRecognizerIfActive(): TextRecognizer? {
+        return synchronized(recognizerLock) {
+            if (releaseRequested.get()) {
+                null
+            } else {
+                recognizer ?: TextRecognition.getClient(
+                    ChineseTextRecognizerOptions.Builder().build()
+                ).also { recognizer = it }
+            }
         }
     }
 
@@ -184,12 +230,9 @@ object WeChatOcrEngine {
         mainHandler.postDelayed(idleReleaseRunnable, IDLE_RELEASE_MS)
     }
 
-    private fun closeRecognizer() {
-        val toClose = synchronized(recognizerLock) {
-            val cur = recognizer
-            recognizer = null
-            cur
-        }
+    private fun closeRecognizerLocked() {
+        val toClose = recognizer
+        recognizer = null
         if (toClose != null) {
             runCatching { toClose.close() }
         }

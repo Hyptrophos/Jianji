@@ -4,6 +4,7 @@ import com.jianji.ledger.data.BillImportException
 import com.jianji.ledger.data.BillImportFormat
 import com.jianji.ledger.data.BillImportParser
 import com.jianji.ledger.data.CsvCodec
+import com.jianji.ledger.data.XlsxSheetReader
 import com.jianji.ledger.model.CaptureSource
 import com.jianji.ledger.model.TransactionRecord
 import com.jianji.ledger.model.TransactionType
@@ -198,6 +199,39 @@ class BillImportParserTest {
         assertEquals(CaptureSource.WECHAT_IMPORT, result.records[1].source)
     }
 
+    @Test(expected = BillImportException.FileTooLarge::class)
+    fun rejectsZipWithTooManyEntries() {
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                repeat(XlsxSheetReader.MAX_ARCHIVE_ENTRIES + 1) { index ->
+                    zos.putNextEntry(ZipEntry("ignored/$index.txt"))
+                    zos.write(byteArrayOf(1))
+                    zos.closeEntry()
+                }
+            }
+            baos.toByteArray()
+        }
+        BillImportParser.importBytes(zipBytes, "many_entries.zip")
+    }
+
+    @Test(expected = BillImportException.FileTooLarge::class)
+    fun rejectsZipExceedingTotalUncompressedLimit() {
+        val zeroChunk = ByteArray(1024 * 1024) // 1 MiB compressible zeros
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                repeat(3) { index ->
+                    zos.putNextEntry(ZipEntry("ignored/blob_$index.txt"))
+                    repeat(18) {
+                        zos.write(zeroChunk)
+                    }
+                    zos.closeEntry()
+                }
+            }
+            baos.toByteArray()
+        }
+        BillImportParser.importBytes(zipBytes, "bomb.zip")
+    }
+
     @Test(expected = BillImportException.EncryptedZip::class)
     fun rejectsEncryptedZipWithHelpfulException() {
         // Minimal ZIP local file header with general purpose bit 0 set (encrypted)
@@ -296,6 +330,53 @@ class BillImportParserTest {
         assertEquals(2, result.toInsert.size)
         assertEquals("ALI:SB_2", result.toInsert[0].rawSnippet)
         assertEquals("ALI:LUCKIN_1", result.toInsert[1].rawSnippet)
+    }
+
+    @Test
+    fun doesNotDeduplicateExactTimestampSameCategoryDifferentConcreteMerchants() {
+        val ts = fmt.parse("2026-03-12 12:00:00")!!.time
+        val existing = listOf(
+            TransactionRecord(
+                id = 99L, type = TransactionType.EXPENSE, amountCents = 3000L,
+                categoryName = "餐饮", merchant = "星巴克",
+                source = CaptureSource.WECHAT_ACCESSIBILITY, timestampMs = ts
+            )
+        )
+        val incoming = listOf(
+            TransactionRecord(
+                type = TransactionType.EXPENSE, amountCents = 3000L,
+                categoryName = "餐饮", merchant = "麦当劳",
+                source = CaptureSource.ALIPAY_IMPORT, timestampMs = ts
+            )
+        )
+
+        val result = BillImportParser.filterNewRecords(incoming, existing)
+        assertEquals(0, result.duplicateCount)
+        assertEquals(1, result.toInsert.size)
+        assertEquals("麦当劳", result.toInsert.single().merchant)
+    }
+
+    @Test
+    fun deduplicatesExactTimestampWhenOneSideHasGenericMerchantAndSameCategory() {
+        val ts = fmt.parse("2026-03-12 12:00:00")!!.time
+        val existing = listOf(
+            TransactionRecord(
+                id = 100L, type = TransactionType.EXPENSE, amountCents = 3000L,
+                categoryName = "餐饮", merchant = "微信支付",
+                source = CaptureSource.WECHAT_ACCESSIBILITY, timestampMs = ts
+            )
+        )
+        val incoming = listOf(
+            TransactionRecord(
+                type = TransactionType.EXPENSE, amountCents = 3000L,
+                categoryName = "餐饮", merchant = "星巴克",
+                source = CaptureSource.WECHAT_IMPORT, timestampMs = ts
+            )
+        )
+
+        val result = BillImportParser.filterNewRecords(incoming, existing)
+        assertEquals(1, result.duplicateCount)
+        assertEquals(0, result.toInsert.size)
     }
 
     @Test

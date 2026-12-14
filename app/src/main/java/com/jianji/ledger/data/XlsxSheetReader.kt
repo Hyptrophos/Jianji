@@ -20,6 +20,8 @@ import kotlin.math.roundToLong
 object XlsxSheetReader {
 
     const val MAX_ENTRY_BYTES = 25 * 1024 * 1024
+    const val MAX_ARCHIVE_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+    const val MAX_ARCHIVE_ENTRIES = 100
     const val MAX_ROWS = 50_000
 
     private val builtInDateFormatIds = (14..22).toSet() + (45..47).toSet()
@@ -84,32 +86,51 @@ object XlsxSheetReader {
         if (!isZipSignature(bytes) || isZipEncrypted(bytes)) return false
         var hasContentTypes = false
         var hasWorkbookOrSheet = false
+        var entryCount = 0
+        var totalUncompressed = 0
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry: ZipEntry? = zis.nextEntry
             while (entry != null) {
+                entryCount++
+                if (entryCount > MAX_ARCHIVE_ENTRIES) {
+                    throw IllegalStateException("ZIP 条目数量超过限制")
+                }
+                val remaining = MAX_ARCHIVE_UNCOMPRESSED_BYTES - totalUncompressed
+                if (remaining < 0) throw IllegalStateException("ZIP 解压总量超过限制")
+                totalUncompressed += skipEntryBounded(zis, minOf(MAX_ENTRY_BYTES, remaining))
                 val name = normalizeEntryName(entry.name)
                 if (name == "[Content_Types].xml") hasContentTypes = true
                 if (name == "xl/workbook.xml" || name.startsWith("xl/worksheets/")) {
                     hasWorkbookOrSheet = true
                 }
-                if (hasContentTypes && hasWorkbookOrSheet) return true
                 zis.closeEntry()
                 entry = zis.nextEntry
             }
         }
-        return hasWorkbookOrSheet
+        return hasContentTypes && hasWorkbookOrSheet
     }
 
     fun readFirstSheet(xlsxBytes: ByteArray): List<List<String>> {
         val entries = mutableMapOf<String, ByteArray>()
+        var entryCount = 0
+        var totalUncompressed = 0
         ZipInputStream(ByteArrayInputStream(xlsxBytes)).use { zis ->
             var entry: ZipEntry? = zis.nextEntry
             while (entry != null) {
-                if (!entry.isDirectory) {
-                    val name = normalizeEntryName(entry.name)
-                    if (isRelevantXlsxEntry(name)) {
-                        entries[name] = readEntryBounded(zis, MAX_ENTRY_BYTES)
-                    }
+                entryCount++
+                if (entryCount > MAX_ARCHIVE_ENTRIES) {
+                    throw IllegalStateException("XLSX 条目数量超过限制")
+                }
+                val remaining = MAX_ARCHIVE_UNCOMPRESSED_BYTES - totalUncompressed
+                if (remaining < 0) throw IllegalStateException("XLSX 解压总量超过限制")
+                val limit = minOf(MAX_ENTRY_BYTES, remaining)
+                val name = normalizeEntryName(entry.name)
+                if (!entry.isDirectory && isRelevantXlsxEntry(name)) {
+                    val entryBytes = readEntryBounded(zis, limit)
+                    totalUncompressed += entryBytes.size
+                    entries[name] = entryBytes
+                } else {
+                    totalUncompressed += skipEntryBounded(zis, limit)
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
@@ -154,6 +175,20 @@ object XlsxSheetReader {
             out.write(buf, 0, read)
         }
         return out.toByteArray()
+    }
+
+    internal fun skipEntryBounded(input: InputStream, maxBytes: Int): Int {
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalStateException("ZIP 条目解压后超过大小限制")
+            }
+        }
+        return total
     }
 
     private fun createSafeSaxParser(): SAXParser {

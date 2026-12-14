@@ -35,7 +35,7 @@ sealed class BillImportException(message: String) : Exception(message) {
     )
 
     class FileTooLarge : BillImportException(
-        "账单文件超过 25 MB 限制，请确认选择了正确的微信/支付宝账单文件或压缩包。"
+        "账单文件或压缩包超过安全解析限制（单条目 25 MB、累计解压 50 MB、最多 100 个条目），请确认选择了正确的账单文件。"
     )
 
     class UnsupportedFormat(val detail: String = "") : BillImportException(
@@ -75,11 +75,19 @@ object BillImportParser {
             if (XlsxSheetReader.isZipEncrypted(bytes)) {
                 throw BillImportException.EncryptedZip()
             }
-            if (XlsxSheetReader.isXlsxArchive(bytes)) {
-                val rows = runCatching { XlsxSheetReader.readFirstSheet(bytes) }
-                    .getOrElse { err ->
-                        throw BillImportException.UnsupportedFormat("XLSX 解析失败：${err.message}")
-                    }
+            val isXlsx = try {
+                XlsxSheetReader.isXlsxArchive(bytes)
+            } catch (_: IllegalStateException) {
+                throw BillImportException.FileTooLarge()
+            }
+            if (isXlsx) {
+                val rows = try {
+                    XlsxSheetReader.readFirstSheet(bytes)
+                } catch (_: IllegalStateException) {
+                    throw BillImportException.FileTooLarge()
+                } catch (err: Exception) {
+                    throw BillImportException.UnsupportedFormat("XLSX 解析失败：${err.message}")
+                }
                 return parseTable(rows)
             }
             return importPlainZip(bytes)
@@ -93,22 +101,34 @@ object BillImportParser {
         try {
             ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
                 var entry: ZipEntry? = zis.nextEntry
+                var entryCount = 0
+                var totalUncompressed = 0
                 while (entry != null) {
+                    entryCount++
+                    if (entryCount > XlsxSheetReader.MAX_ARCHIVE_ENTRIES) {
+                        throw IllegalStateException("ZIP 条目数量超过限制")
+                    }
+                    val remaining = XlsxSheetReader.MAX_ARCHIVE_UNCOMPRESSED_BYTES - totalUncompressed
+                    if (remaining < 0) throw IllegalStateException("ZIP 解压总量超过限制")
+                    val limit = minOf(XlsxSheetReader.MAX_ENTRY_BYTES, remaining)
+
                     val name = entry.name.replace('\\', '/')
                     val baseName = name.substringAfterLast('/')
                     val skipEntry = entry.isDirectory ||
                         name.startsWith("__MACOSX/", ignoreCase = true) ||
                         baseName.startsWith(".")
-                    if (!skipEntry) {
-                        val lower = baseName.lowercase()
+                    val lower = baseName.lowercase()
+                    if (!skipEntry && (lower.endsWith(".xlsx") || lower.endsWith(".csv"))) {
+                        val entryBytes = XlsxSheetReader.readEntryBounded(zis, limit)
+                        totalUncompressed += entryBytes.size
                         if (lower.endsWith(".xlsx")) {
-                            val entryBytes = XlsxSheetReader.readEntryBounded(zis, XlsxSheetReader.MAX_ENTRY_BYTES)
                             val rows = XlsxSheetReader.readFirstSheet(entryBytes)
                             parsedResults.add(parseTable(rows))
-                        } else if (lower.endsWith(".csv")) {
-                            val entryBytes = XlsxSheetReader.readEntryBounded(zis, XlsxSheetReader.MAX_ENTRY_BYTES)
+                        } else {
                             parsedResults.add(decodeTextAndParse(entryBytes, baseName))
                         }
+                    } else {
+                        totalUncompressed += XlsxSheetReader.skipEntryBounded(zis, limit)
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
@@ -577,7 +597,9 @@ object BillImportParser {
     /**
      * Filters out records that already exist in DB:
      * 1. Exact order ID match (`WX:<id>` / `ALI:<id>`) across existing records or within the same batch.
-     * 2. Exact timestamp + type + amount + (same merchant or same category), consumed 1-to-1.
+     * 2. Exact timestamp + type + amount + same merchant; category is only a fallback
+     *    when at least one side has a generic/blank merchant. Distinct concrete merchants
+     *    are never merged solely because their categories match.
      * 3. Fuzzy overlap (±120s) ONLY against pre-existing non-import (live captured) records with
      *    matching type + amount and no concrete merchant conflict, consumed 1-to-1 so rapid same-amount
      *    purchases in a bill export are never collapsed against each other.
@@ -607,16 +629,27 @@ object BillImportParser {
                 }
             }
 
-            // Pass 1: exact timestamp + type + amount + (merchant or category match) against any existing record
+            // Pass 1: exact timestamp + type + amount. Prefer explicit merchant identity.
+            // Category can only bridge a generic/blank merchant; two different concrete
+            // merchants (e.g. Starbucks vs McDonald's) are separate purchases.
             var matchedIdx = -1
             for (i in existingInRange.indices) {
                 if (i in consumedExistingIndices) continue
                 val ex = existingInRange[i]
-                if (ex.timestampMs == inc.timestampMs &&
-                    ex.type == inc.type &&
-                    ex.amountCents == inc.amountCents &&
-                    (sameNormalizedMerchant(ex.merchant, inc.merchant) || ex.categoryName == inc.categoryName)
-                ) {
+                if (ex.timestampMs != inc.timestampMs ||
+                    ex.type != inc.type ||
+                    ex.amountCents != inc.amountCents
+                ) continue
+
+                val sameMerchant = sameNormalizedMerchant(ex.merchant, inc.merchant)
+                val concreteMerchantConflict = TransactionDeduplicator.hasConcreteMerchantConflict(
+                    ex.merchant, inc.merchant
+                )
+                val categoryFallback = ex.categoryName == inc.categoryName &&
+                    (!TransactionDeduplicator.isConcreteMerchant(ex.merchant) ||
+                        !TransactionDeduplicator.isConcreteMerchant(inc.merchant))
+
+                if (!concreteMerchantConflict && (sameMerchant || categoryFallback)) {
                     matchedIdx = i
                     break
                 }
