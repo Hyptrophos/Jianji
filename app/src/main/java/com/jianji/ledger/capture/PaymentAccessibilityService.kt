@@ -1,10 +1,14 @@
 package com.jianji.ledger.capture
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.jianji.ledger.capture.parser.AlipayAccessibilityParser
@@ -37,6 +41,12 @@ class PaymentAccessibilityService : AccessibilityService() {
         scanPackage(pkg)
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        onCreateCount++
+        CaptureDiagnostics.record("无障碍", "Service onCreate (#$onCreateCount)")
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         isServiceConnected = true
@@ -63,6 +73,12 @@ class PaymentAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg != PKG_WECHAT && pkg != PKG_ALIPAY) return
+
+        if (pkg == PKG_WECHAT) {
+            weChatEventCount++
+        } else {
+            alipayEventCount++
+        }
 
         val prefs = AppPreferences(this)
         if (pkg == PKG_WECHAT && !prefs.autoWeChatAccessibility) return
@@ -116,25 +132,23 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
 
         val roots = ArrayList<AccessibilityNodeInfo>(3)
-        val activeRoot = rootInActiveWindow
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
         if (activeRoot != null) {
             if (activeRoot.packageName?.toString() == pkg) {
                 roots.add(activeRoot)
             } else {
-                @Suppress("DEPRECATION")
-                activeRoot.recycle()
+                safeRecycle(activeRoot)
             }
         }
         val windowList = runCatching { windows }.getOrNull().orEmpty()
         for (win in windowList) {
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-            val wRoot = win.root ?: continue
+            val wRoot = runCatching { win.root }.getOrNull() ?: continue
             val wPkg = wRoot.packageName?.toString()
             if (wPkg == pkg && roots.none { it == wRoot }) {
                 roots.add(wRoot)
             } else {
-                @Suppress("DEPRECATION")
-                wRoot.recycle()
+                safeRecycle(wRoot)
             }
         }
 
@@ -146,10 +160,10 @@ class PaymentAccessibilityService : AccessibilityService() {
                 if (texts.size >= MAX_TEXTS) break
                 collectTexts(r, texts, 0)
             }
+        } catch (_: Exception) {
         } finally {
             for (r in roots) {
-                @Suppress("DEPRECATION")
-                r.recycle()
+                safeRecycle(r)
             }
         }
 
@@ -232,13 +246,20 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
         for (i in 0 until node.childCount) {
             if (out.size >= MAX_TEXTS) break
-            val child = node.getChild(i) ?: continue
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
             try {
                 collectTexts(child, out, depth + 1)
             } finally {
-                @Suppress("DEPRECATION")
-                child.recycle()
+                safeRecycle(child)
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun safeRecycle(node: AccessibilityNodeInfo?) {
+        try {
+            node?.recycle()
+        } catch (_: Exception) {
         }
     }
 
@@ -253,5 +274,28 @@ class PaymentAccessibilityService : AccessibilityService() {
 
         @Volatile
         var isServiceConnected: Boolean = false
+
+        @Volatile
+        var onCreateCount: Int = 0
+
+        @Volatile
+        var weChatEventCount: Int = 0
+
+        @Volatile
+        var alipayEventCount: Int = 0
+
+        fun isEnabledInAccessibilityManager(context: Context): Boolean {
+            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+                ?: return false
+            val enabledServices = am.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+            )
+            val expectedComponent = ComponentName(context, PaymentAccessibilityService::class.java)
+            return enabledServices.any { info ->
+                info.resolveInfo?.serviceInfo?.let { serviceInfo ->
+                    ComponentName(serviceInfo.packageName, serviceInfo.name) == expectedComponent
+                } == true
+            }
+        }
     }
 }

@@ -77,10 +77,23 @@ class ParserTestActivity : AppCompatActivity() {
     }
 
     private fun refreshDiagnostics() {
-        val statusText = if (PaymentAccessibilityService.isServiceConnected) {
-            "无障碍服务连接状态：运行中"
-        } else {
-            "无障碍服务连接状态：未连接（请去设置开启无障碍或检查是否被系统关闭）"
+        val amEnabled = PaymentAccessibilityService.isEnabledInAccessibilityManager(this)
+        val statusText = buildString {
+            append(
+                if (PaymentAccessibilityService.isServiceConnected) {
+                    "无障碍服务连接状态：运行中"
+                } else {
+                    "无障碍服务连接状态：未连接（请去设置开启无障碍或重开一次）"
+                }
+            )
+            append("\n系统绑定检查：AccessibilityManager=")
+            append(if (amEnabled) "已启用" else "未启用")
+            append(" · onCreate=").append(PaymentAccessibilityService.onCreateCount).append("次")
+            append("\n已收到事件：微信 ")
+            append(PaymentAccessibilityService.weChatEventCount)
+            append(" 次 / 支付宝 ")
+            append(PaymentAccessibilityService.alipayEventCount)
+            append(" 次")
         }
         binding.tvServiceLiveStatus.text = statusText
 

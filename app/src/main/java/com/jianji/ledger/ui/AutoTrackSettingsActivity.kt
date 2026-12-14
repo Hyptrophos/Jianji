@@ -71,8 +71,13 @@ class AutoTrackSettingsActivity : AppCompatActivity() {
         refreshDelayButtons()
 
         binding.permA11yRow.setOnClickListener {
-            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                .onFailure { openAppDetails() }
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                )
+            }.onFailure { openAppDetails() }
         }
         binding.permNotifListenerRow.setOnClickListener {
             runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
@@ -133,7 +138,19 @@ class AutoTrackSettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshStatusBadges() {
-        setBadge(binding.tvA11yStatus, isAccessibilityEnabled(), "已开启", "去开启")
+        val a11yEnabledInSystem = isAccessibilityEnabled() ||
+            PaymentAccessibilityService.isEnabledInAccessibilityManager(this)
+        when {
+            PaymentAccessibilityService.isServiceConnected -> {
+                setBadge(binding.tvA11yStatus, true, "运行中", "去开启")
+            }
+            a11yEnabledInSystem -> {
+                setBadge(binding.tvA11yStatus, false, "运行中", "已断开(点此重开)")
+            }
+            else -> {
+                setBadge(binding.tvA11yStatus, false, "运行中", "去开启")
+            }
+        }
         setBadge(binding.tvNotifListenerStatus, isNotificationListenerEnabled(), "已开启", "去开启")
         val smsGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) ==
             PackageManager.PERMISSION_GRANTED
@@ -173,6 +190,7 @@ class AutoTrackSettingsActivity : AppCompatActivity() {
         startActivity(
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.parse("package:$packageName")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
         )
     }
