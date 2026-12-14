@@ -121,4 +121,55 @@ class NotificationBillParserTest {
         assertEquals(TransactionType.EXPENSE, serviceNotice!!.type)
         assertEquals(2900L, serviceNotice.amountCents)
     }
+
+    @Test
+    fun rejectsAlipayPromoBareIntegersAndFoldedMessageCounts() {
+        assertNull(
+            NotificationBillParser.parse(
+                packageName = "com.eg.android.AlipayGphone",
+                title = "支付宝",
+                text = "付款成功，送你6元话费券，点击领取",
+                bigText = null
+            )
+        )
+        assertNull(
+            NotificationBillParser.parse(
+                packageName = "com.eg.android.AlipayGphone",
+                title = "支付宝",
+                text = "2条支付消息",
+                bigText = null
+            )
+        )
+        assertNull(
+            NotificationBillParser.parse(
+                packageName = "com.eg.android.AlipayGphone",
+                title = "支付宝",
+                text = "付款成功，获得6个积分奖励",
+                bigText = null
+            )
+        )
+        assertNull(
+            NotificationBillParser.parse(
+                packageName = "com.eg.android.AlipayGphone",
+                title = "支付宝",
+                text = "付款方式：招商银行(3219)",
+                bigText = null
+            )
+        )
+    }
+
+    @Test
+    fun parsesRealAlipayNotificationUsingMerchantTitle() {
+        val parsed = NotificationBillParser.parse(
+            packageName = "com.eg.android.AlipayGphone",
+            title = "淘宝闪购极速版",
+            text = "付款成功 ¥5.60",
+            bigText = null
+        )
+        assertNotNull(parsed)
+        assertEquals(TransactionType.EXPENSE, parsed!!.type)
+        assertEquals(560L, parsed.amountCents)
+        assertEquals("淘宝闪购极速版", parsed.merchant)
+        assertEquals("购物", parsed.categoryName)
+    }
 }

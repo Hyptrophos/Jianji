@@ -55,4 +55,20 @@ class WeChatOcrPolicyTest {
         assertEquals("瑞幸咖啡", parsed.merchant)
         assertEquals("招商银行储蓄卡(1234)", parsed.paymentAccount)
     }
+
+    @Test
+    fun pickHeroAmountCentsPrefersTallPaymentAmountOverSmallPromoText() {
+        val boxes = listOf(
+            OcrLineBox("17:32", top = 40, left = 60, height = 28),
+            OcrLineBox("支付成功", top = 210, left = 400, height = 40),
+            OcrLineBox("淘宝闪购", top = 300, left = 400, height = 42),
+            OcrLineBox("优惠立减 ¥2.00", top = 360, left = 380, height = 30),
+            OcrLineBox("¥6.00", top = 900, left = 200, height = 30),
+            OcrLineBox("¥", top = 440, left = 390, height = 56),
+            OcrLineBox("27.46", top = 430, left = 440, height = 96),
+            OcrLineBox("¥192.52", top = 1400, left = 420, height = 32)
+        )
+        val hero = WeChatOcrPolicy.pickHeroAmountCents(boxes, imageHeight = 1600)
+        assertEquals(2746L, hero)
+    }
 }

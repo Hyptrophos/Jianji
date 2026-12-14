@@ -8,8 +8,15 @@ object AlipayAccessibilityParser {
 
     private val blockedHistoryMarkers = listOf(
         "全部账单", "账单详情", "账单分类", "月度账单", "筛选", "搜索账单",
-        "交易单号", "商户单号", "退款详情", "已退回", "查看收款记录"
+        "交易单号", "商户单号", "退款详情", "已退回", "查看收款记录",
+        "支付消息", "服务消息", "统计支出", "本月支出", "大额消费", "查看详情"
     )
+
+    private val discountNoiseMarkers = listOf(
+        "立减", "满减", "优惠", "代金券", "话费券", "抵扣", "返现", "红包", "原价", "积分", "消费金"
+    )
+
+    private val splitNumberRegex = Regex("^[+-]?[\\d,]+(?:\\.\\d{1,2})?$")
 
     private val successMarkers = listOf(
         "支付成功", "付款成功", "转账成功", "已支付", "消费成功"
@@ -25,16 +32,24 @@ object AlipayAccessibilityParser {
         texts: List<String>,
         timestampMs: Long = System.currentTimeMillis()
     ): ParsedBillEvent? {
-        val cleanLines = texts.map { it.trim() }.filter { it.isNotEmpty() }
-        if (cleanLines.isEmpty()) return null
+        val rawClean = texts.map { it.trim() }.filter { it.isNotEmpty() }
+        if (rawClean.isEmpty()) return null
+        val cleanLines = mergeSplitCurrencyLines(rawClean)
 
         val joined = cleanLines.joinToString("\n")
         if (blockedHistoryMarkers.any { joined.contains(it) }) return null
         if (!successMarkers.any { joined.contains(it) }) return null
 
-        val amountCents = cleanLines.firstNotNullOfOrNull {
+        val amountLines = cleanLines.filterNot { line ->
+            discountNoiseMarkers.any { line.contains(it) }
+        }
+        val joinedNoDiscount = amountLines.joinToString("\n")
+        val amountCents = amountLines.firstNotNullOfOrNull {
             AmountExtractor.extractExactStandaloneAmountCents(it)
-        } ?: AmountExtractor.extractAmountCents(joined) ?: return null
+        }
+            ?: AmountExtractor.extractAmountCents(joinedNoDiscount)
+            ?: AmountExtractor.extractAmountCents(joined)
+            ?: return null
 
         val isIncome = joined.contains("收款成功") || joined.contains("已转入余额")
         val type = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
@@ -67,6 +82,23 @@ object AlipayAccessibilityParser {
         )
     }
 
+    private fun mergeSplitCurrencyLines(lines: List<String>): List<String> {
+        val merged = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            val cur = lines[i]
+            val next = lines.getOrNull(i + 1)
+            if ((cur == "¥" || cur == "￥") && next != null && splitNumberRegex.matches(next)) {
+                merged.add("¥$next")
+                i += 2
+            } else {
+                merged.add(cur)
+                i++
+            }
+        }
+        return merged
+    }
+
     private fun extractMerchant(lines: List<String>, joined: String): String {
         for (line in lines) {
             if (line.startsWith("付款给")) {
@@ -74,7 +106,10 @@ object AlipayAccessibilityParser {
                 if (tail.isNotEmpty()) return tail
             }
         }
-        val amountIdx = lines.indexOfFirst { AmountExtractor.extractExactStandaloneAmountCents(it) != null }
+        val amountIdx = lines.indexOfFirst { line ->
+            !discountNoiseMarkers.any { line.contains(it) } &&
+                AmountExtractor.extractExactStandaloneAmountCents(line) != null
+        }
         if (amountIdx > 0) {
             for (idx in (amountIdx - 1) downTo 0) {
                 val c = lines[idx]

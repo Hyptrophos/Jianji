@@ -4,8 +4,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
+import com.jianji.ledger.capture.ai.HybridBillAnalyzer
+import com.jianji.ledger.capture.ai.LocalLlmEngine
 import com.jianji.ledger.capture.parser.BankSmsParser
 import com.jianji.ledger.data.AppPreferences
+import com.jianji.ledger.model.CaptureSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class BankSmsReceiver : BroadcastReceiver() {
 
@@ -29,14 +36,46 @@ class BankSmsReceiver : BroadcastReceiver() {
             }
         }
 
-        val parsedEvents = groupedBodies.mapNotNull { (sender, bodyBuilder) ->
-            BankSmsParser.parse(sender, bodyBuilder.toString(), latestTs)
-        }
-        if (parsedEvents.isEmpty()) return
+        if (!LocalLlmEngine.isReady(context)) {
+            val parsedEvents = groupedBodies.mapNotNull { (sender, bodyBuilder) ->
+                BankSmsParser.parse(sender, bodyBuilder.toString(), latestTs)
+            }
+            if (parsedEvents.isEmpty()) return
 
+            val pendingResult = goAsync()
+            AutoCaptureCoordinator.submitCapturedBatchAsync(context, parsedEvents) {
+                pendingResult.finish()
+            }
+            return
+        }
+
+        val appCtx = context.applicationContext
         val pendingResult = goAsync()
-        AutoCaptureCoordinator.submitCapturedBatchAsync(context, parsedEvents) {
-            pendingResult.finish()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val events = groupedBodies.mapNotNull { (sender, bodyBuilder) ->
+                    val raw = bodyBuilder.toString()
+                    val ruleEvent = BankSmsParser.parse(sender, raw, latestTs)
+                    HybridBillAnalyzer.refineOrFallbackBlocking(
+                        context = appCtx,
+                        channelLabel = "银行短信($sender)",
+                        source = CaptureSource.BANK_SMS,
+                        rawText = raw,
+                        ruleEvent = ruleEvent,
+                        timestampMs = latestTs,
+                        allowFallbackWhenRuleNull = true
+                    ).event
+                }
+                if (events.isNotEmpty()) {
+                    AutoCaptureCoordinator.submitCapturedBatchAsync(appCtx, events) {
+                        pendingResult.finish()
+                    }
+                } else {
+                    pendingResult.finish()
+                }
+            } catch (_: Throwable) {
+                pendingResult.finish()
+            }
         }
     }
 }

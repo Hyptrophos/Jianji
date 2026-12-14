@@ -52,6 +52,18 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ENVELOPE_V2_MIGRATED, false)
         set(value) = prefs.edit().putBoolean(KEY_ENVELOPE_V2_MIGRATED, value).apply()
 
+    var localAiEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LOCAL_AI_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_LOCAL_AI_ENABLED, value).apply()
+
+    var localAiModelName: String
+        get() = prefs.getString(KEY_LOCAL_AI_MODEL_NAME, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_LOCAL_AI_MODEL_NAME, value).apply()
+
+    var localAiModelSizeBytes: Long
+        get() = prefs.getLong(KEY_LOCAL_AI_MODEL_SIZE, 0L)
+        set(value) = prefs.edit().putLong(KEY_LOCAL_AI_MODEL_SIZE, value).apply()
+
     fun nextNotificationId(): Int = synchronized(notifIdLock) {
         val current = prefs.getInt(KEY_NEXT_NOTIF_ID, 2000).coerceIn(2000, 8999)
         val next = if (current >= 8999) 2000 else current + 1
@@ -148,5 +160,8 @@ class AppPreferences(context: Context) {
         private const val KEY_THRESHOLDS = "budget_thresholds"
         private const val KEY_USE_NET_EXPENSE = "budget_use_net_expense"
         private const val KEY_FIRED_ALERTS = "fired_budget_alerts"
+        private const val KEY_LOCAL_AI_ENABLED = "local_ai_enabled"
+        private const val KEY_LOCAL_AI_MODEL_NAME = "local_ai_model_name"
+        private const val KEY_LOCAL_AI_MODEL_SIZE = "local_ai_model_size"
     }
 }

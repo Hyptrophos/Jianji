@@ -59,6 +59,14 @@ object NotificationBillParser {
         "验证码|登录|好友请求|正在运行|消息免打扰|新消息|条新消息|下载完成|已连接|本期账单|应还款|最低还款"
     )
 
+    private val promoOrSummaryNoiseRegex = Regex(
+        "\\d+\\s*条(?:新)?(?:支付|服务|未读)?消息|\\d+\\s*笔(?:未读|待)|支付有礼|话费券|优惠券|代金券|消费券|现金券|立减金|消费金|笔笔攒|蚂蚁森林|蚂蚁庄园|积分|能量|抽奖|签到|点击领取|立即领取|去领取|待领取|可领取|领[^\\n]{0,8}(?:红包|券)|送[^\\n]{0,8}(?:红包|券)|充话费[^\\n]{0,8}减|满\\d+(?:\\.\\d+)?减\\d+|月度账单|消费报告|周报|月报"
+    )
+
+    private val genericAlipayTitles = setOf(
+        "支付宝", "支付消息", "服务消息", "交易提醒", "收款通知", "付款成功", "支出提醒", "动账提醒"
+    )
+
     fun isAllowedPackage(packageName: String): Boolean = packageName in ALLOWED_PACKAGES
 
     fun parse(
@@ -82,7 +90,7 @@ object NotificationBillParser {
 
         return when {
             packageName == PKG_WECHAT -> parseWeChatNotification(title, fullText, timestampMs)
-            packageName == PKG_ALIPAY -> parseAlipayNotification(fullText, timestampMs)
+            packageName == PKG_ALIPAY -> parseAlipayNotification(title, fullText, timestampMs)
             packageName == PKG_UNIONPAY || bankAppPackages.containsKey(packageName) ->
                 parseBankAppNotification(packageName, title, fullText, timestampMs)
             else -> null
@@ -105,6 +113,10 @@ object NotificationBillParser {
             (title.contains("服务通知") &&
                 (fullText.contains("支付") || fullText.contains("扣费") || fullText.contains("付款")))
         if (!isWeChatPay) return null
+        val isExplicitVoucher = fullText.contains("微信支付凭证") ||
+            fullText.contains("付款金额") ||
+            fullText.contains("扣费金额")
+        if (!isExplicitVoucher && promoOrSummaryNoiseRegex.containsMatchIn(fullText)) return null
 
         val amountCents = AmountExtractor.extractAmountCents(fullText) ?: return null
         val cleanedForDirection = fullText
@@ -142,9 +154,11 @@ object NotificationBillParser {
     }
 
     private fun parseAlipayNotification(
+        title: String,
         fullText: String,
         timestampMs: Long
     ): ParsedBillEvent? {
+        if (promoOrSummaryNoiseRegex.containsMatchIn(fullText)) return null
         val isBill = fullText.contains("付款") ||
             fullText.contains("支出") ||
             fullText.contains("收款") ||
@@ -164,10 +178,26 @@ object NotificationBillParser {
             cleanedForDirection.contains("退款")
         val type = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
 
-        val merchant = extractLabeledValue(fullText, listOf("收款方", "付款给", "商户"))
+        val cleanTitle = title.trim()
+        val titleFallback = if (
+            cleanTitle.length in 2..24 &&
+            cleanTitle !in genericAlipayTitles &&
+            !promoOrSummaryNoiseRegex.containsMatchIn(cleanTitle) &&
+            AmountExtractor.extractExactStandaloneAmountCents(cleanTitle) == null
+        ) {
+            cleanTitle
+        } else {
+            ""
+        }
+
+        val merchant = extractLabeledValue(fullText, listOf("交易对象", "收款方", "付款给", "商户", "商家"))
             .ifEmpty {
-                Regex("在([^消费支出]{2,20})(?:消费|付款)").find(fullText)?.groupValues?.getOrNull(1).orEmpty()
+                Regex("在([^消费支出，。\\n]{2,20})(?:消费|付款)").find(fullText)?.groupValues?.getOrNull(1).orEmpty()
             }
+            .ifEmpty {
+                Regex("向([^付款支付，。\\n]{2,20})(?:付款|支付)").find(fullText)?.groupValues?.getOrNull(1).orEmpty()
+            }
+            .ifEmpty { titleFallback }
             .ifEmpty { if (isIncome) "支付宝收款" else "支付宝消费" }
 
         val category = if (type == TransactionType.INCOME) {
@@ -198,6 +228,7 @@ object NotificationBillParser {
         fullText: String,
         timestampMs: Long
     ): ParsedBillEvent? {
+        if (promoOrSummaryNoiseRegex.containsMatchIn(fullText)) return null
         val hasExpense = fullText.contains("消费") ||
             fullText.contains("支出") ||
             fullText.contains("扣款") ||

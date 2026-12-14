@@ -261,4 +261,22 @@ class WeChatAccessibilityParserTest {
         assertEquals(TransactionType.INCOME, t3!!.type)
         assertEquals(5000L, t3.amountCents)
     }
+
+    @Test
+    fun extractsRecipientAndTransferCategoryFromEnglishAwaitingScreen() {
+        val lines = listOf(
+            "Payment successful",
+            "¥0.01",
+            "Awaiting 元谋人 to accept",
+            "Payment Method",
+            "Balance",
+            "Done"
+        )
+        val parsed = WeChatAccessibilityParser.parse("UIPageFragmentActivity", lines)
+        assertNotNull(parsed)
+        assertEquals(TransactionType.EXPENSE, parsed!!.type)
+        assertEquals(1L, parsed.amountCents)
+        assertEquals("元谋人", parsed.merchant)
+        assertEquals("转账", parsed.categoryName)
+    }
 }

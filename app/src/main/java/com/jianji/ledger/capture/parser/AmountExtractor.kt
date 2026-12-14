@@ -13,8 +13,12 @@ object AmountExtractor {
         "(?:¥|￥|RMB|CNY|人民币)\\s*([\\d,]+(?:\\.\\d{1,2})?)"
     )
 
-    private val actionAmountRegex = Regex(
-        "(?:支出|消费|扣款|付款|支付|转出|转账|汇出|取款|代扣|入账|收入|收款|转入|到账|退回|退款|存入|发放)[^\\d\\n]{0,12}(?:人民币|RMB|CNY|¥|￥)?\\s*([\\d,]+(?:\\.\\d{1,2})?)\\s*元?"
+    private val actionCurrencyAmountRegex = Regex(
+        "(?:支出|消费|扣款|付款|支付|转出|转账|汇出|取款|代扣|入账|收入|收款|转入|到账|退回|退款|存入|发放)[^\\d\\n]{0,12}(?:人民币|RMB|CNY|¥|￥)\\s*([\\d,]+(?:\\.\\d{1,2})?)\\s*元?"
+    )
+
+    private val actionUnitOrDecimalRegex = Regex(
+        "(?:支出|消费|扣款|付款|支付|转出|转账|汇出|取款|代扣|入账|收入|收款|转入|到账|退回|退款|存入|发放)[^\\d\\n]{0,12}(?:([\\d,]+(?:\\.\\d{1,2})?)\\s*元|([\\d,]+\\.\\d{2})(?!\\d))"
     )
 
     private val yuanSuffixRegex = Regex(
@@ -25,17 +29,47 @@ object AmountExtractor {
         "^\\s*[+-]?\\s*(?:¥|￥)?\\s*([\\d,]+\\.\\d{2})\\s*$"
     )
 
+    private val inlineDecimalRegex = Regex(
+        "(?<![\\d.])([\\d,]+\\.\\d{2})(?!\\d)"
+    )
+
     fun stripBalanceClauses(text: String): String =
         balanceClauseRegex.replace(text, " ")
 
     fun extractAmountCents(rawText: String): Long? {
         val cleaned = stripBalanceClauses(rawText)
-        val match = actionAmountRegex.find(cleaned)
-            ?: currencyPrefixedRegex.find(cleaned)
+        val currencyActionMatch = actionCurrencyAmountRegex.find(cleaned)
+        if (currencyActionMatch != null) {
+            return parseCents(currencyActionMatch.groupValues[1])
+        }
+        val unitOrDecMatch = actionUnitOrDecimalRegex.find(cleaned)
+        if (unitOrDecMatch != null) {
+            val num = unitOrDecMatch.groupValues[1].ifEmpty { unitOrDecMatch.groupValues[2] }
+            if (num.isNotEmpty()) return parseCents(num)
+        }
+        val fallback = currencyPrefixedRegex.find(cleaned)
             ?: yuanSuffixRegex.find(cleaned)
             ?: decimalNumberRegex.find(cleaned)
             ?: return null
-        return parseCents(match.groupValues[1])
+        return parseCents(fallback.groupValues[1])
+    }
+
+    fun extractAllCandidateAmountsCents(rawText: String): Set<Long> {
+        val cleaned = stripBalanceClauses(rawText)
+        val result = LinkedHashSet<Long>()
+        for (m in currencyPrefixedRegex.findAll(cleaned)) {
+            parseCents(m.groupValues[1])?.let { result.add(it) }
+        }
+        for (m in yuanSuffixRegex.findAll(cleaned)) {
+            parseCents(m.groupValues[1])?.let { result.add(it) }
+        }
+        for (m in inlineDecimalRegex.findAll(cleaned)) {
+            parseCents(m.groupValues[1])?.let { result.add(it) }
+        }
+        for (line in cleaned.split('\n')) {
+            extractExactStandaloneAmountCents(line.trim())?.let { result.add(it) }
+        }
+        return result
     }
 
     fun extractExactStandaloneAmountCents(line: String): Long? {

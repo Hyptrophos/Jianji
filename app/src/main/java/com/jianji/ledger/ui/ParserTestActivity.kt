@@ -3,13 +3,21 @@ package com.jianji.ledger.ui
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.jianji.ledger.capture.AutoCaptureCoordinator
 import com.jianji.ledger.capture.CaptureDiagnostics
 import com.jianji.ledger.capture.PaymentAccessibilityService
+import com.jianji.ledger.capture.ai.HybridBillAnalyzer
+import com.jianji.ledger.capture.ai.LocalLlmEngine
 import com.jianji.ledger.capture.parser.BankSmsParser
 import com.jianji.ledger.capture.parser.NotificationBillParser
 import com.jianji.ledger.data.CsvCodec
 import com.jianji.ledger.databinding.ActivityParserTestBinding
+import com.jianji.ledger.model.CaptureSource
+import com.jianji.ledger.model.ParsedBillEvent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ParserTestActivity : AppCompatActivity() {
 
@@ -30,21 +38,34 @@ class ParserTestActivity : AppCompatActivity() {
             }
             val parsed = BankSmsParser.parse("", raw)
                 ?: NotificationBillParser.parse("com.tencent.mm", "微信支付", raw)
+                ?: NotificationBillParser.parse("com.eg.android.AlipayGphone", "支付宝", raw)
                 ?: NotificationBillParser.parse("com.cmbchina.pb", "招商银行", raw)
 
-            if (parsed == null) {
-                binding.tvTestResult.text = "未能识别出有效交易金额或交易关键词，请检查文本格式。"
-            } else {
-                binding.tvTestResult.text = buildString {
-                    appendLine("识别成功：")
-                    appendLine("• 类型：${parsed.type.displayName}")
-                    appendLine("• 金额：¥${CsvCodec.formatCentsPlain(parsed.amountCents)}")
-                    appendLine("• 商户：${parsed.merchant}")
-                    appendLine("• 分类：${parsed.categoryName}")
-                    appendLine("• 账户：${parsed.paymentAccount.ifBlank { "未提取" }}")
-                    appendLine("• 渠道：${parsed.source.badgeLabel}")
-                    appendLine("• 含第三方支付关键词：${if (parsed.mentionsThirdPartyGateway) "是（将自动关联微信/支付宝去重）" else "否"}")
-                    appendLine("• 不计入预算：${if (parsed.excludeFromBudget) "是" else "否"}")
+            val ruleText = formatParsed("规则解析", parsed)
+            if (!LocalLlmEngine.isReady(this)) {
+                binding.tvTestResult.text = ruleText
+                return@setOnClickListener
+            }
+
+            binding.tvTestResult.text = "$ruleText\n\n本地 AI 正在分析中，请稍候…"
+            val source = parsed?.source ?: CaptureSource.ALIPAY_NOTIFICATION
+            lifecycleScope.launch(Dispatchers.IO) {
+                val hybrid = HybridBillAnalyzer.refineOrFallbackBlocking(
+                    context = this@ParserTestActivity,
+                    channelLabel = "测试台文本",
+                    source = source,
+                    rawText = raw,
+                    ruleEvent = parsed
+                )
+                withContext(Dispatchers.Main) {
+                    if (isFinishing || isDestroyed) return@withContext
+                    val aiHeader = "本地 AI 复核（${hybrid.aiNote} · ${hybrid.elapsedMs}ms）"
+                    val aiText = if (hybrid.aiNote == "ai_veto_non_bill") {
+                        "$aiHeader：判定为非账单（营销券/非真实扣款），已拦截。"
+                    } else {
+                        formatParsed(aiHeader, hybrid.event)
+                    }
+                    binding.tvTestResult.text = "$ruleText\n\n$aiText"
                 }
             }
         }
@@ -74,6 +95,23 @@ class ParserTestActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshDiagnostics()
+    }
+
+    private fun formatParsed(header: String, parsed: ParsedBillEvent?): String {
+        if (parsed == null) {
+            return "$header：未能识别出有效交易金额或交易关键词。"
+        }
+        return buildString {
+            appendLine("$header：")
+            appendLine("• 类型：${parsed.type.displayName}")
+            appendLine("• 金额：¥${CsvCodec.formatCentsPlain(parsed.amountCents)}")
+            appendLine("• 商户：${parsed.merchant}")
+            appendLine("• 分类：${parsed.categoryName}")
+            appendLine("• 账户：${parsed.paymentAccount.ifBlank { "未提取" }}")
+            appendLine("• 渠道：${parsed.source.badgeLabel}")
+            appendLine("• 含第三方支付关键词：${if (parsed.mentionsThirdPartyGateway) "是（将自动关联微信/支付宝去重）" else "否"}")
+            append("• 不计入预算：${if (parsed.excludeFromBudget) "是" else "否"}")
+        }
     }
 
     private fun refreshDiagnostics() {

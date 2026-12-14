@@ -14,14 +14,25 @@ import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.annotation.RequiresApi
+import com.jianji.ledger.capture.ai.HybridBillAnalyzer
+import com.jianji.ledger.capture.ai.LocalLlmEngine
 import com.jianji.ledger.capture.parser.AlipayAccessibilityParser
 import com.jianji.ledger.capture.parser.WeChatAccessibilityParser
 import com.jianji.ledger.capture.parser.WeChatOcrPolicy
 import com.jianji.ledger.data.AppPreferences
 import com.jianji.ledger.data.CsvCodec
+import com.jianji.ledger.model.CaptureSource
 import com.jianji.ledger.model.ParsedBillEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class PaymentAccessibilityService : AccessibilityService() {
+
+    private var aiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lastWindowClassByPkg = HashMap<String, String>()
@@ -60,6 +71,9 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!aiScope.coroutineContext[kotlinx.coroutines.Job]!!.isActive) {
+            aiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        }
         onCreateCount++
         CaptureDiagnostics.record("无障碍", "Service onCreate (#$onCreateCount)")
     }
@@ -74,19 +88,23 @@ class PaymentAccessibilityService : AccessibilityService() {
         isServiceConnected = false
         clearPendingCallbacks()
         WeChatOcrEngine.releaseNow()
+        LocalLlmEngine.releaseNow()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         isServiceConnected = false
         clearPendingCallbacks()
+        aiScope.cancel()
         WeChatOcrEngine.releaseNow()
+        LocalLlmEngine.releaseNow()
         super.onDestroy()
     }
 
     override fun onInterrupt() {
         clearPendingCallbacks()
         WeChatOcrEngine.releaseNow()
+        LocalLlmEngine.releaseNow()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -233,7 +251,28 @@ class PaymentAccessibilityService : AccessibilityService() {
         } ?: return
 
         val channel = if (pkg == PKG_WECHAT) "微信无障碍" else "支付宝无障碍"
-        submitParsedBill(pkg, shortWin, channel, parsed, now)
+        if (!LocalLlmEngine.isReady(this)) {
+            submitParsedBill(pkg, shortWin, channel, parsed, now)
+            return
+        }
+        val appCtx = applicationContext
+        val rawJoined = texts.joinToString("\n")
+        aiScope.launch {
+            val hybrid = HybridBillAnalyzer.refineOrFallbackBlocking(
+                context = appCtx,
+                channelLabel = channel,
+                source = parsed.source,
+                rawText = rawJoined,
+                ruleEvent = parsed,
+                timestampMs = now,
+                allowFallbackWhenRuleNull = false
+            )
+            val finalEvent = hybrid.event ?: return@launch
+            withContext(Dispatchers.Main) {
+                val tag = if (hybrid.usedAi) "$channel+AI" else channel
+                submitParsedBill(pkg, shortWin, tag, finalEvent, System.currentTimeMillis())
+            }
+        }
     }
 
     private fun maybeTriggerWeChatOcr(windowClass: String, shortWin: String, now: Long): Boolean {
@@ -290,7 +329,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                         WeChatOcrEngine.recognizeHardwareBuffer(
                             hardwareBuffer = screenshot.hardwareBuffer,
                             colorSpace = screenshot.colorSpace
-                        ) { ocrLines, error ->
+                        ) { ocrLines, heroAmountCents, error ->
                             val now = System.currentTimeMillis()
                             if (error != null) {
                                 recordDiagThrottled("微信OCR", "识别异常: $error [win=$shortWin]", now)
@@ -300,11 +339,55 @@ class PaymentAccessibilityService : AccessibilityService() {
                                 recordDiagThrottled("微信OCR", "截屏无文字 [win=$shortWin]", now)
                                 return@recognizeHardwareBuffer
                             }
-                            val outcome = WeChatAccessibilityParser.parseWithReason(expectedWindowClass, ocrLines, now)
-                            if (outcome.event != null) {
-                                submitParsedBill(PKG_WECHAT, shortWin, "微信OCR", outcome.event, now)
-                            } else {
-                                logRejectedTexts("微信OCR", outcome.reason, shortWin, ocrLines, now)
+                            val outcome = WeChatAccessibilityParser.parseWithReason(
+                                windowClassName = expectedWindowClass,
+                                texts = ocrLines,
+                                timestampMs = now,
+                                preferredAmountCents = heroAmountCents
+                            )
+                            val ruleEvent = outcome.event
+                            val canUseAiFallback = outcome.reason == "no_success_marker" ||
+                                outcome.reason == "no_amount"
+                            if (!LocalLlmEngine.isReady(this@PaymentAccessibilityService) ||
+                                (ruleEvent == null && !canUseAiFallback)
+                            ) {
+                                if (ruleEvent != null) {
+                                    submitParsedBill(PKG_WECHAT, shortWin, "微信OCR", ruleEvent, now)
+                                } else {
+                                    logRejectedTexts("微信OCR", outcome.reason, shortWin, ocrLines, now)
+                                }
+                                return@recognizeHardwareBuffer
+                            }
+
+                            val appCtx = applicationContext
+                            val joinedOcr = ocrLines.joinToString("\n")
+                            aiScope.launch {
+                                val hybrid = HybridBillAnalyzer.refineOrFallbackBlocking(
+                                    context = appCtx,
+                                    channelLabel = "微信OCR($shortWin)",
+                                    source = CaptureSource.WECHAT_ACCESSIBILITY,
+                                    rawText = joinedOcr,
+                                    ruleEvent = ruleEvent,
+                                    heroAmountHintCents = heroAmountCents,
+                                    timestampMs = now,
+                                    allowFallbackWhenRuleNull = canUseAiFallback
+                                )
+                                withContext(Dispatchers.Main) {
+                                    val doneNow = System.currentTimeMillis()
+                                    val finalEvent = hybrid.event
+                                    if (finalEvent != null) {
+                                        val tag = if (hybrid.usedAi) "微信OCR+AI" else "微信OCR"
+                                        submitParsedBill(PKG_WECHAT, shortWin, tag, finalEvent, doneNow)
+                                    } else {
+                                        logRejectedTexts(
+                                            "微信OCR+AI",
+                                            hybrid.aiNote,
+                                            shortWin,
+                                            ocrLines,
+                                            doneNow
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

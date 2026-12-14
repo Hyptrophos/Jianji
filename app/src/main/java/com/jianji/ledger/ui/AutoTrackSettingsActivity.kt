@@ -8,18 +8,27 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.View
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.jianji.ledger.R
 import com.jianji.ledger.capture.NotificationHelper
 import com.jianji.ledger.capture.PaymentAccessibilityService
+import com.jianji.ledger.capture.ai.LocalLlmEngine
 import com.jianji.ledger.data.AppPreferences
 import com.jianji.ledger.databinding.ActivityAutoTrackSettingsBinding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class AutoTrackSettingsActivity : AppCompatActivity() {
 
@@ -34,6 +43,45 @@ class AutoTrackSettingsActivity : AppCompatActivity() {
     private val requestNotifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             refreshStatusBadges()
+        }
+
+    private val importLocalAiLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val displayName = resolveDisplayName(uri)
+            val loadingDialog = AlertDialog.Builder(this)
+                .setTitle("正在导入离线小模型")
+                .setMessage("正在将「${displayName.ifBlank { "模型文件" }}」复制到简记私有目录，全程离线，请稍候…")
+                .setCancelable(false)
+                .create()
+            loadingDialog.show()
+
+            lifecycleScope.launch(Dispatchers.IO) {
+                val res = runCatching {
+                    LocalLlmEngine.importModelFromUri(this@AutoTrackSettingsActivity, uri, displayName)
+                }
+                withContext(Dispatchers.Main) {
+                    if (!isFinishing && !isDestroyed) {
+                        runCatching { loadingDialog.dismiss() }
+                        res.onSuccess { bytes ->
+                            val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+                            refreshLocalAiSection()
+                            Toast.makeText(
+                                this@AutoTrackSettingsActivity,
+                                "本地模型导入成功（${mb} MB），已自动启用！",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }.onFailure { err ->
+                            refreshLocalAiSection()
+                            AlertDialog.Builder(this@AutoTrackSettingsActivity)
+                                .setTitle("模型导入失败")
+                                .setMessage(err.message ?: "无法导入该文件")
+                                .setPositiveButton("知道了", null)
+                                .show()
+                        }
+                    }
+                }
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,6 +117,40 @@ class AutoTrackSettingsActivity : AppCompatActivity() {
         binding.btnDelay5s.setOnClickListener { setDelay(5) }
         binding.btnDelay0s.setOnClickListener { setDelay(0) }
         refreshDelayButtons()
+
+        binding.swLocalAi.setOnCheckedChangeListener { _, checked ->
+            if (checked && !LocalLlmEngine.hasInstalledModel(this)) {
+                prefs.localAiEnabled = false
+                binding.swLocalAi.isChecked = false
+                Toast.makeText(
+                    this,
+                    "请先点击下方「导入 .task 模型」导入本地 Qwen2.5-0.5B 模型文件",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                prefs.localAiEnabled = checked
+                if (!checked) {
+                    LocalLlmEngine.releaseNow()
+                }
+                refreshLocalAiSection()
+            }
+        }
+        binding.btnImportLocalAiModel.setOnClickListener {
+            importLocalAiLauncher.launch(arrayOf("*/*"))
+        }
+        binding.btnDeleteLocalAiModel.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("移除本地 AI 模型")
+                .setMessage("确认删除已导入的离线模型文件以释放手机空间吗？移除后仍可随时重新导入。")
+                .setPositiveButton("移除") { _, _ ->
+                    LocalLlmEngine.removeInstalledModel(this)
+                    refreshLocalAiSection()
+                    Toast.makeText(this, "已移除本地 AI 模型", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+        refreshLocalAiSection()
 
         binding.permA11yRow.setOnClickListener {
             runCatching {
@@ -113,6 +195,42 @@ class AutoTrackSettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatusBadges()
+        refreshLocalAiSection()
+    }
+
+    private fun refreshLocalAiSection() {
+        val installed = LocalLlmEngine.hasInstalledModel(this)
+        val enabled = prefs.localAiEnabled && installed
+        if (binding.swLocalAi.isChecked != enabled) {
+            binding.swLocalAi.isChecked = enabled
+        }
+        if (installed) {
+            val sizeBytes = LocalLlmEngine.modelFile(this).length().coerceAtLeast(prefs.localAiModelSizeBytes)
+            val mb = String.format(Locale.US, "%.1f", sizeBytes / (1024.0 * 1024.0))
+            val name = prefs.localAiModelName.ifBlank { LocalLlmEngine.RECOMMENDED_MODEL_FILE }
+            val stateLabel = if (enabled) "已就绪（识别后自动复核与智能分类，45秒无操作自动释放内存）" else "已导入（当前已暂停使用）"
+            binding.tvLocalAiStatus.text = "当前模型：$name（$mb MB）\n状态：$stateLabel"
+            binding.btnImportLocalAiModel.text = "更换 .task 模型"
+            binding.btnDeleteLocalAiModel.visibility = View.VISIBLE
+        } else {
+            binding.tvLocalAiStatus.text =
+                "尚未导入离线模型。\n推荐型号：${LocalLlmEngine.RECOMMENDED_MODEL_FILE}（约 521 MB），可帮简记拦截营销通知、识别非标准账单并准确分类；金额仍受原文数字校验，零联网权限。"
+            binding.btnImportLocalAiModel.text = "导入 .task 模型"
+            binding.btnDeleteLocalAiModel.visibility = View.GONE
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) return cursor.getString(idx).orEmpty()
+                    }
+                }
+        }
+        return uri.lastPathSegment.orEmpty()
     }
 
     private fun setDelay(seconds: Int) {

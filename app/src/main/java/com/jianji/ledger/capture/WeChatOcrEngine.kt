@@ -50,7 +50,7 @@ object WeChatOcrEngine {
     fun recognizeHardwareBuffer(
         hardwareBuffer: HardwareBuffer,
         colorSpace: ColorSpace?,
-        onResult: (lines: List<String>, error: String?) -> Unit
+        onResult: (lines: List<String>, heroAmountCents: Long?, error: String?) -> Unit
     ) {
         val acquired = synchronized(recognizerLock) {
             if (inFlight.compareAndSet(false, true)) {
@@ -62,7 +62,7 @@ object WeChatOcrEngine {
         }
         if (!acquired) {
             runCatching { hardwareBuffer.close() }
-            onResult(emptyList(), "busy")
+            onResult(emptyList(), null, "busy")
             return
         }
 
@@ -77,7 +77,7 @@ object WeChatOcrEngine {
 
             if (hwBitmap == null) {
                 finishRequest(null)
-                onResult(emptyList(), "wrap_null")
+                onResult(emptyList(), null, "wrap_null")
                 return
             }
 
@@ -89,7 +89,7 @@ object WeChatOcrEngine {
 
             if (swBitmap == null) {
                 finishRequest(null)
-                onResult(emptyList(), "copy_null")
+                onResult(emptyList(), null, "copy_null")
                 return
             }
 
@@ -109,8 +109,8 @@ object WeChatOcrEngine {
                 throw t
             }
 
-            intermediateBitmap = croppedBitmap
             bitmapForOcr = if (croppedBitmap.width > MAX_OCR_WIDTH_PX) {
+                intermediateBitmap = croppedBitmap
                 val targetHeight = ((croppedBitmap.height.toLong() * MAX_OCR_WIDTH_PX) / croppedBitmap.width)
                     .toInt()
                     .coerceAtLeast(1)
@@ -118,21 +118,20 @@ object WeChatOcrEngine {
                 if (resized !== croppedBitmap) {
                     runCatching { croppedBitmap.recycle() }
                 }
-                intermediateBitmap = resized
+                intermediateBitmap = null
                 resized
             } else {
                 croppedBitmap
             }
-            intermediateBitmap = null
         } catch (t: Throwable) {
             finishRequest(bitmapForOcr ?: intermediateBitmap)
-            onResult(emptyList(), t.message ?: t.javaClass.simpleName)
+            onResult(emptyList(), null, t.message ?: t.javaClass.simpleName)
             return
         }
 
         val readyBitmap = bitmapForOcr ?: run {
             finishRequest(null)
-            onResult(emptyList(), "bitmap_unavailable")
+            onResult(emptyList(), null, "bitmap_unavailable")
             return
         }
 
@@ -141,9 +140,10 @@ object WeChatOcrEngine {
             val client = getOrCreateRecognizerIfActive()
             if (client == null) {
                 finishRequest(readyBitmap)
-                onResult(emptyList(), "released")
+                onResult(emptyList(), null, "released")
                 return
             }
+            val imageHeight = readyBitmap.height
             val image = InputImage.fromBitmap(readyBitmap, 0)
             client.process(image).addOnCompleteListener { task ->
                 try {
@@ -166,10 +166,11 @@ object WeChatOcrEngine {
                             }
                         }
                         val ordered = WeChatOcrPolicy.sortOcrLinesInReadingOrder(boxes)
-                        onResult(ordered, null)
+                        val heroAmountCents = WeChatOcrPolicy.pickHeroAmountCents(boxes, imageHeight)
+                        onResult(ordered, heroAmountCents, null)
                     } else {
                         val err = task.exception?.message ?: task.exception?.javaClass?.simpleName ?: "ocr_failed"
-                        onResult(emptyList(), err)
+                        onResult(emptyList(), null, err)
                     }
                 } finally {
                     finishRequest(readyBitmap)
@@ -177,7 +178,7 @@ object WeChatOcrEngine {
             }
         } catch (t: Throwable) {
             finishRequest(readyBitmap)
-            onResult(emptyList(), t.message ?: t.javaClass.simpleName)
+            onResult(emptyList(), null, t.message ?: t.javaClass.simpleName)
         }
     }
 

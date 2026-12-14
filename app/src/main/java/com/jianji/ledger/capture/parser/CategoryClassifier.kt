@@ -75,7 +75,15 @@ object CategoryClassifier {
             studyKeywords.any { text.contains(it, ignoreCase = true) } -> "学习"
             travelKeywords.any { text.contains(it, ignoreCase = true) } -> "旅行"
             text.contains("红包") || text.contains("red packet", ignoreCase = true) -> "红包"
-            text.contains("转账") || text.contains("transfer", ignoreCase = true) || text.contains("made a trans", ignoreCase = true) -> "转账"
+            text.contains("转账") || text.contains("transfer", ignoreCase = true) ||
+                text.contains("made a trans", ignoreCase = true) ||
+                text.contains("awaiting ", ignoreCase = true) ||
+                ((text.contains("waiting for ", ignoreCase = true)) &&
+                    (text.contains("accept", ignoreCase = true) ||
+                        text.contains("confirm", ignoreCase = true) ||
+                        text.contains("receive", ignoreCase = true) ||
+                        text.contains("receipt", ignoreCase = true) ||
+                        text.contains("...") || text.contains("…"))) -> "转账"
             else -> "消费"
         }
     }

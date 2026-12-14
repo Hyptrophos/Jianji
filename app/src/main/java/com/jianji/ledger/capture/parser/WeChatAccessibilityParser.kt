@@ -35,7 +35,13 @@ object WeChatAccessibilityParser {
     private val successRegexes = listOf(
         Regex("待[^\\n]{1,12}收款"),
         Regex("已向[^\\n]{1,16}转账"),
-        Regex("Waiting for [^\\n]{1,24} to (?:accept|confirm|receive)", RegexOption.IGNORE_CASE)
+        Regex("Waiting for [^\\n]{1,24} to (?:accept|confirm|receive)", RegexOption.IGNORE_CASE),
+        Regex("Awaiting\\s+[^\\n]{1,24}", RegexOption.IGNORE_CASE)
+    )
+
+    private val awaitingNameRegex = Regex(
+        "(?:Awaiting|Waiting for)\\s+(.+?)(?:\\s+to\\s+(?:accept|confirm|receive)|\\.{2,}|…|$)",
+        RegexOption.IGNORE_CASE
     )
 
     private val discountNoiseMarkers = listOf(
@@ -64,13 +70,15 @@ object WeChatAccessibilityParser {
     fun parse(
         windowClassName: String,
         texts: List<String>,
-        timestampMs: Long = System.currentTimeMillis()
-    ): ParsedBillEvent? = parseWithReason(windowClassName, texts, timestampMs).event
+        timestampMs: Long = System.currentTimeMillis(),
+        preferredAmountCents: Long? = null
+    ): ParsedBillEvent? = parseWithReason(windowClassName, texts, timestampMs, preferredAmountCents).event
 
     fun parseWithReason(
         windowClassName: String,
         texts: List<String>,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        preferredAmountCents: Long? = null
     ): ParseOutcome {
         val rawClean = texts.map { it.trim() }.filter { it.isNotEmpty() }
         if (rawClean.isEmpty()) return ParseOutcome(null, "empty_texts")
@@ -101,9 +109,10 @@ object WeChatAccessibilityParser {
             discountNoiseMarkers.any { line.contains(it, ignoreCase = true) }
         }
         val joinedNoDiscount = amountLines.joinToString("\n")
-        val amountCents = amountLines.firstNotNullOfOrNull {
-            AmountExtractor.extractExactStandaloneAmountCents(it)
-        }
+        val amountCents = preferredAmountCents?.takeIf { it > 0L }
+            ?: amountLines.firstNotNullOfOrNull {
+                AmountExtractor.extractExactStandaloneAmountCents(it)
+            }
             ?: AmountExtractor.extractAmountCents(joinedNoDiscount)
             ?: AmountExtractor.extractAmountCents(joined)
             ?: return ParseOutcome(null, "no_amount")
@@ -134,9 +143,10 @@ object WeChatAccessibilityParser {
                 if (it == "其他") CategoryClassifier.classifyIncome(joined) else it
             }
         } else {
-            CategoryClassifier.classifyExpense(merchant).let {
+            val baseCat = CategoryClassifier.classifyExpense(merchant).let {
                 if (it == "消费") CategoryClassifier.classifyExpense(joined) else it
             }
+            if (baseCat == "消费" && awaitingNameRegex.containsMatchIn(joined)) "转账" else baseCat
         }
         val excluded = CategoryClassifier.isBudgetExcluded(type, "$merchant $joined")
 
@@ -188,6 +198,20 @@ object WeChatAccessibilityParser {
                     if (!next.isNullOrBlank() && next.lowercase() !in ignoreExactLines && !isAmountLine(next)) {
                         return next
                     }
+                }
+            }
+        }
+
+        for (line in lines) {
+            val m = awaitingNameRegex.find(line)
+            if (m != null) {
+                val candidate = m.groupValues[1].trim(' ', '.', '…', ':', '：')
+                if (candidate.length >= 2 &&
+                    !candidate.equals("receipt", ignoreCase = true) &&
+                    !candidate.equals("confirmation", ignoreCase = true) &&
+                    !isAmountLine(candidate)
+                ) {
+                    return candidate
                 }
             }
         }
@@ -273,7 +297,9 @@ object WeChatAccessibilityParser {
         if (text.startsWith("优惠") || text.startsWith("付款") || text.startsWith("支付")) return false
         if (text.startsWith("You've made a trans", ignoreCase = true) ||
             text.startsWith("Payment ", ignoreCase = true) ||
-            text.startsWith("Transfer ", ignoreCase = true)
+            text.startsWith("Transfer ", ignoreCase = true) ||
+            text.startsWith("Awaiting ", ignoreCase = true) ||
+            text.startsWith("Waiting for ", ignoreCase = true)
         ) {
             return false
         }
