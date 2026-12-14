@@ -81,17 +81,33 @@ object WeChatOcrEngine {
                 return
             }
 
-            bitmapForOcr = if (swBitmap.width > MAX_OCR_WIDTH_PX) {
-                val targetHeight = ((swBitmap.height.toLong() * MAX_OCR_WIDTH_PX) / swBitmap.width)
+            val croppedBitmap = try {
+                if (swBitmap.height > 200) {
+                    val cropTop = (swBitmap.height * 0.045f).toInt().coerceIn(0, swBitmap.height - 100)
+                    val cropped = Bitmap.createBitmap(swBitmap, 0, cropTop, swBitmap.width, swBitmap.height - cropTop)
+                    if (cropped !== swBitmap) {
+                        runCatching { swBitmap.recycle() }
+                    }
+                    cropped
+                } else {
+                    swBitmap
+                }
+            } catch (t: Throwable) {
+                runCatching { swBitmap.recycle() }
+                throw t
+            }
+
+            bitmapForOcr = if (croppedBitmap.width > MAX_OCR_WIDTH_PX) {
+                val targetHeight = ((croppedBitmap.height.toLong() * MAX_OCR_WIDTH_PX) / croppedBitmap.width)
                     .toInt()
                     .coerceAtLeast(1)
-                val resized = Bitmap.createScaledBitmap(swBitmap, MAX_OCR_WIDTH_PX, targetHeight, true)
-                if (resized !== swBitmap) {
-                    runCatching { swBitmap.recycle() }
+                val resized = Bitmap.createScaledBitmap(croppedBitmap, MAX_OCR_WIDTH_PX, targetHeight, true)
+                if (resized !== croppedBitmap) {
+                    runCatching { croppedBitmap.recycle() }
                 }
                 resized
             } else {
-                swBitmap
+                croppedBitmap
             }
         } catch (t: Throwable) {
             bitmapForOcr?.let { runCatching { it.recycle() } }

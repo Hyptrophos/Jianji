@@ -14,7 +14,9 @@ object WeChatAccessibilityParser {
     private val blockedHistoryMarkers = listOf(
         "全部账单", "账单详情", "账单明细", "零钱明细", "收支明细",
         "交易单号", "商户单号", "退款详情", "已退回", "定位到聊天位置", "查看收款记录",
-        "按住 说话", "切换到键盘", "表情"
+        "按住 说话", "切换到键盘", "表情",
+        "All Transactions", "Transaction Details", "Balance Details",
+        "Transaction ID", "Merchant ID", "Refund Details", "Hold to Talk"
     )
 
     private val successMarkers = listOf(
@@ -22,16 +24,23 @@ object WeChatAccessibilityParser {
         "转账成功", "扣费成功", "免密支付成功",
         "对方已收款", "已转账",
         "已支付", "已收款", "待对方收款",
-        "对方已收钱", "已存入零钱", "你已发出转账", "红包已发出"
+        "对方已收钱", "已存入零钱", "你已发出转账", "红包已发出",
+        "Payment successful", "Payment success", "Payment complete", "Paid successfully",
+        "Transfer successful", "You've made a transfer", "You've made a trans",
+        "Red Packet sent", "Deposited to Balance", "Saved to Balance",
+        "Money received", "Transfer received", "Payment received",
+        "Waiting for confirmation", "Pending confirmation", "Awaiting receipt"
     )
 
     private val successRegexes = listOf(
         Regex("待[^\\n]{1,12}收款"),
-        Regex("已向[^\\n]{1,16}转账")
+        Regex("已向[^\\n]{1,16}转账"),
+        Regex("Waiting for [^\\n]{1,24} to (?:accept|confirm|receive)", RegexOption.IGNORE_CASE)
     )
 
     private val discountNoiseMarkers = listOf(
-        "立减", "满减", "优惠", "代金券", "抵扣", "返现", "随机减", "原价", "订单金额"
+        "立减", "满减", "优惠", "代金券", "抵扣", "返现", "随机减", "原价", "订单金额",
+        "Discount", "Coupon", "Original price"
     )
 
     private val ignoreExactLines = setOf(
@@ -39,10 +48,18 @@ object WeChatAccessibilityParser {
         "转账成功", "扣费成功", "免密支付成功", "对方已收款", "已转账", "微信支付", "商家小程序",
         "微信记账本", "收款方", "付款方式", "支付方式", "优惠", "当前状态",
         "转账时间", "收款时间", "立即评价", "查看账单", "消费券", "商家优惠",
-        "账单", "更多", "已收款", "待对方收款", "对方已收钱", "已存入零钱", "微信红包"
+        "账单", "更多", "已收款", "待对方收款", "对方已收钱", "已存入零钱", "微信红包",
+        "done", "complete", "close", "back", "payment successful", "payment success",
+        "payment complete", "paid successfully", "transfer successful", "weixin pay",
+        "wechat pay", "payment method", "payee", "merchant", "discount", "status",
+        "more", "view details", "wallet", "balance", "bank cards", "relative cards",
+        "you've made a transfer", "you've made a trans.", "you've made a trans",
+        "money received", "transfer received", "payment received",
+        "deposited to balance", "saved to balance"
     )
 
     private val splitNumberRegex = Regex("^[+-]?[\\d,]+(?:\\.\\d{1,2})?$")
+    private val clockLineRegex = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*[)）]*)?$")
 
     fun parse(
         windowClassName: String,
@@ -67,13 +84,13 @@ object WeChatAccessibilityParser {
         ) {
             return ParseOutcome(null, "blocked_window:$windowClassName")
         }
-        val blockedHit = blockedHistoryMarkers.firstOrNull { joined.contains(it) }
+        val blockedHit = blockedHistoryMarkers.firstOrNull { joined.contains(it, ignoreCase = true) }
         if (blockedHit != null) {
             return ParseOutcome(null, "blocked_marker:$blockedHit")
         }
 
         // Require explicit terminal success text; never treat window class names alone as payment success.
-        val hasSuccessMarker = successMarkers.any { joined.contains(it) } ||
+        val hasSuccessMarker = successMarkers.any { joined.contains(it, ignoreCase = true) } ||
             successRegexes.any { it.containsMatchIn(joined) }
 
         if (!hasSuccessMarker) {
@@ -81,7 +98,7 @@ object WeChatAccessibilityParser {
         }
 
         val amountLines = cleanLines.filterNot { line ->
-            discountNoiseMarkers.any { line.contains(it) }
+            discountNoiseMarkers.any { line.contains(it, ignoreCase = true) }
         }
         val joinedNoDiscount = amountLines.joinToString("\n")
         val amountCents = amountLines.firstNotNullOfOrNull {
@@ -92,20 +109,34 @@ object WeChatAccessibilityParser {
             ?: return ParseOutcome(null, "no_amount")
 
         val joinedWithoutOtherParty = joined
-            .replace("对方已收款", "")
-            .replace("对方已收钱", "")
+            .replace("对方已收款", "", ignoreCase = true)
+            .replace("对方已收钱", "", ignoreCase = true)
+            .replace("Received by", "", ignoreCase = true)
+            .replace("Accepted by", "", ignoreCase = true)
+
         val isIncome = joinedWithoutOtherParty.contains("已收款") ||
             joinedWithoutOtherParty.contains("已存入零钱") ||
-            (joinedWithoutOtherParty.contains("收到") && joinedWithoutOtherParty.contains("转账"))
+            (joinedWithoutOtherParty.contains("收到") && joinedWithoutOtherParty.contains("转账")) ||
+            joinedWithoutOtherParty.contains("Deposited to Balance", ignoreCase = true) ||
+            joinedWithoutOtherParty.contains("Saved to Balance", ignoreCase = true) ||
+            joinedWithoutOtherParty.contains("Added to Balance", ignoreCase = true) ||
+            joinedWithoutOtherParty.contains("Money received", ignoreCase = true) ||
+            joinedWithoutOtherParty.contains("Transfer received", ignoreCase = true) ||
+            joinedWithoutOtherParty.contains("Payment received", ignoreCase = true) ||
+            joinedWithoutOtherParty.contains("You've received", ignoreCase = true)
 
         val type = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
 
         val merchant = extractMerchant(cleanLines, joined, isIncome)
         val account = extractPaymentAccount(cleanLines, joined)
         val category = if (type == TransactionType.INCOME) {
-            CategoryClassifier.classifyIncome(merchant.ifEmpty { joined })
+            CategoryClassifier.classifyIncome(merchant).let {
+                if (it == "其他") CategoryClassifier.classifyIncome(joined) else it
+            }
         } else {
-            CategoryClassifier.classifyExpense(merchant.ifEmpty { joined })
+            CategoryClassifier.classifyExpense(merchant).let {
+                if (it == "消费") CategoryClassifier.classifyExpense(joined) else it
+            }
         }
         val excluded = CategoryClassifier.isBudgetExcluded(type, "$merchant $joined")
 
@@ -143,15 +174,18 @@ object WeChatAccessibilityParser {
     }
 
     private fun extractMerchant(lines: List<String>, joined: String, isIncome: Boolean): String {
-        val labelPrefixes = listOf("收款方", "商户全称", "收款商户", "商品", "收款人", "付款给")
+        val labelPrefixes = listOf(
+            "收款方", "商户全称", "收款商户", "商品", "收款人", "付款给",
+            "Payee", "Transfer to", "Paid to", "Merchant"
+        )
         for (i in lines.indices) {
             val line = lines[i]
             for (prefix in labelPrefixes) {
-                if (line.startsWith(prefix)) {
-                    val tail = line.removePrefix(prefix).trim('：', ':', ' ')
-                    if (tail.isNotEmpty() && !isAmountLine(tail)) return tail
+                if (line.startsWith(prefix, ignoreCase = true)) {
+                    val tail = line.substring(prefix.length).trim('：', ':', ' ')
+                    if (tail.isNotEmpty() && !isAmountLine(tail) && isCandidateMerchant(tail)) return tail
                     val next = lines.getOrNull(i + 1)
-                    if (!next.isNullOrBlank() && next !in ignoreExactLines && !isAmountLine(next)) {
+                    if (!next.isNullOrBlank() && next.lowercase() !in ignoreExactLines && !isAmountLine(next)) {
                         return next
                     }
                 }
@@ -160,7 +194,7 @@ object WeChatAccessibilityParser {
 
         // In WeChat WalletPayUI, the merchant name usually sits right before or right after the ¥xx.xx line.
         val amountIdx = lines.indexOfFirst { line ->
-            !discountNoiseMarkers.any { line.contains(it) } &&
+            !discountNoiseMarkers.any { line.contains(it, ignoreCase = true) } &&
                 AmountExtractor.extractExactStandaloneAmountCents(line) != null
         }
         if (amountIdx > 0) {
@@ -181,31 +215,68 @@ object WeChatAccessibilityParser {
         }
 
         return when {
-            joined.contains("红包") -> if (isIncome) "微信收红包" else "微信红包"
-            joined.contains("转账") -> if (isIncome) "微信收转账" else "微信转账"
+            joined.contains("红包") || joined.contains("Red Packet", ignoreCase = true) ->
+                if (isIncome) "微信收红包" else "微信红包"
+            joined.contains("转账") ||
+                joined.contains("Transfer", ignoreCase = true) ||
+                joined.contains("made a trans", ignoreCase = true) ->
+                if (isIncome) "微信收转账" else "微信转账"
             else -> ""
         }
     }
 
     private fun extractPaymentAccount(lines: List<String>, joined: String): String {
         val bankLine = lines.firstOrNull { line ->
-            (line.contains("银行") || line.contains("零钱") || line.contains("亲属卡")) &&
-                !line.contains("支付成功") && !line.contains("已存入")
+            val hasAccountCue = line.contains("银行") ||
+                line.contains("零钱") ||
+                line.contains("亲属卡") ||
+                line.contains("Debit Card", ignoreCase = true) ||
+                line.contains("Credit Card", ignoreCase = true) ||
+                line.contains("Relative Card", ignoreCase = true) ||
+                line.contains("Bank", ignoreCase = true) ||
+                line.equals("Balance", ignoreCase = true)
+            val isStatusOrNoise = line.contains("支付成功") ||
+                line.contains("已存入") ||
+                line.contains("Payment success", ignoreCase = true) ||
+                line.contains("Deposited to Balance", ignoreCase = true) ||
+                line.contains("Saved to Balance", ignoreCase = true) ||
+                line.contains("Added to Balance", ignoreCase = true)
+            hasAccountCue && !isStatusOrNoise
         }
         if (!bankLine.isNullOrBlank()) {
-            return bankLine.removePrefix("付款方式").removePrefix("支付方式").trim('：', ':', ' ')
+            return stripPrefixIgnoreCase(bankLine, listOf("付款方式", "支付方式", "Payment Method"))
         }
         val m = Regex("([\\u4e00-\\u9fa5]{2,8}银行[^\\s|]*\\(\\d{4}\\))").find(joined)
         return m?.groupValues?.getOrNull(1).orEmpty()
     }
 
+    private fun stripPrefixIgnoreCase(raw: String, prefixes: List<String>): String {
+        for (p in prefixes) {
+            if (raw.startsWith(p, ignoreCase = true)) {
+                return raw.substring(p.length).trim('：', ':', ' ')
+            }
+        }
+        return raw.trim('：', ':', ' ')
+    }
+
     private fun isCandidateMerchant(text: String): Boolean {
         if (text.length < 2 || text.length > 36) return false
-        if (text in ignoreExactLines) return false
+        if (text.lowercase() in ignoreExactLines) return false
+        if (clockLineRegex.matches(text)) return false
         if (isAmountLine(text)) return false
-        if (discountNoiseMarkers.any { text.contains(it) }) return false
-        if (text.contains("银行") && text.contains("(")) return false
+        if (discountNoiseMarkers.any { text.contains(it, ignoreCase = true) }) return false
+        if ((text.contains("银行") || text.contains("Bank", ignoreCase = true) || text.contains("Card", ignoreCase = true)) &&
+            text.contains("(")
+        ) {
+            return false
+        }
         if (text.startsWith("优惠") || text.startsWith("付款") || text.startsWith("支付")) return false
+        if (text.startsWith("You've made a trans", ignoreCase = true) ||
+            text.startsWith("Payment ", ignoreCase = true) ||
+            text.startsWith("Transfer ", ignoreCase = true)
+        ) {
+            return false
+        }
         if (text.contains("记账本") || text.contains("本周支出")) return false
         if (text.matches(Regex("^\\d{4}[-/]\\d{2}.*"))) return false
         return true

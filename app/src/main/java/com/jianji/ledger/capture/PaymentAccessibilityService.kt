@@ -309,10 +309,14 @@ class PaymentAccessibilityService : AccessibilityService() {
         lines: List<String>,
         now: Long
     ) {
-        val isChatContent = lines.any { it.contains("按住 说话") || it.contains("切换到键盘") }
+        val isChatContent = lines.any {
+            it.contains("按住 说话") || it.contains("切换到键盘") || it.contains("Hold to Talk", ignoreCase = true)
+        }
         val hasPayCue = !isChatContent && lines.any { line ->
             line.contains("支付") || line.contains("付款") || line.contains("转账") ||
-                line.contains("收款") || line.contains("扣费") || line.contains("¥") || line.contains("￥")
+                line.contains("收款") || line.contains("扣费") || line.contains("¥") || line.contains("￥") ||
+                line.contains("payment", ignoreCase = true) || line.contains("transfer", ignoreCase = true) ||
+                line.contains("paid", ignoreCase = true) || line.contains("received", ignoreCase = true)
         }
         if (hasPayCue) {
             val preview = lines.take(6).joinToString("|").take(60)

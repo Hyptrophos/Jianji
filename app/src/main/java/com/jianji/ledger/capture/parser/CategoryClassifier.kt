@@ -8,7 +8,8 @@ object CategoryClassifier {
         "美团", "饿了么", "瑞幸", "星巴克", "霸王茶姬", "喜茶", "奈雪", "蜜雪冰城",
         "麦当劳", "肯德基", "汉堡王", "必胜客", "海底捞", "餐厅", "餐饮", "饭店",
         "面馆", "米粉", "烧烤", "奶茶", "咖啡", "早餐", "午餐", "晚餐", "小吃",
-        "食堂", "便利店", "罗森", "全家", "7-11", "711", "烘焙", "面包", "火锅"
+        "食堂", "便利店", "罗森", "全家", "7-11", "711", "烘焙", "面包", "火锅",
+        "Luckin", "Starbucks", "McDonald", "KFC", "Coffee", "Cafe", "Heytea"
     )
 
     private val transportKeywords = listOf(
@@ -73,8 +74,8 @@ object CategoryClassifier {
             medicalKeywords.any { text.contains(it, ignoreCase = true) } -> "医疗"
             studyKeywords.any { text.contains(it, ignoreCase = true) } -> "学习"
             travelKeywords.any { text.contains(it, ignoreCase = true) } -> "旅行"
-            text.contains("红包") -> "红包"
-            text.contains("转账") -> "转账"
+            text.contains("红包") || text.contains("red packet", ignoreCase = true) -> "红包"
+            text.contains("转账") || text.contains("transfer", ignoreCase = true) || text.contains("made a trans", ignoreCase = true) -> "转账"
             else -> "消费"
         }
     }
@@ -85,8 +86,8 @@ object CategoryClassifier {
             text.contains("工资") || text.contains("薪资") || text.contains("代发") -> "工资"
             text.contains("奖金") || text.contains("绩效") -> "奖金"
             text.contains("退款") || text.contains("退回") || text.contains("撤回") -> "退款"
-            text.contains("红包") -> "红包"
-            text.contains("转账") || text.contains("转入") -> "转账"
+            text.contains("红包") || text.contains("red packet", ignoreCase = true) -> "红包"
+            text.contains("转账") || text.contains("转入") || text.contains("transfer", ignoreCase = true) -> "转账"
             text.contains("分红") || text.contains("利息") || text.contains("收益") -> "理财"
             else -> "其他"
         }

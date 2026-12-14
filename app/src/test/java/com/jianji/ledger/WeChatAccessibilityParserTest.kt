@@ -211,4 +211,54 @@ class WeChatAccessibilityParserTest {
         assertEquals(3500L, p3!!.amountCents)
         assertEquals("麦当劳", p3.merchant)
     }
+
+    @Test
+    fun parsesEnglishWeChatTransferMerchantPaymentAndIncomeAndRejectsWalletOrConfirm() {
+        // Exact OCR sequence captured from user's Xiaomi 17 Max English WeChat
+        val realDeviceTransfer = listOf(
+            "13:00 )",
+            "元谋人",
+            "12:44",
+            "¥0.01",
+            "You've made a trans.",
+            "Payment success"
+        )
+        val t1 = WeChatAccessibilityParser.parse("UIPageFragmentActivity", realDeviceTransfer)
+        assertNotNull(t1)
+        assertEquals(TransactionType.EXPENSE, t1!!.type)
+        assertEquals(1L, t1.amountCents)
+        assertEquals("元谋人", t1.merchant)
+        assertEquals("转账", t1.categoryName)
+
+        // English merchant payment
+        val merchantPay = listOf(
+            "Payment successful",
+            "Luckin Coffee",
+            "¥18.50",
+            "Payment Method",
+            "CMB Debit Card(1234)",
+            "Done"
+        )
+        val t2 = WeChatAccessibilityParser.parse("UIPageFragmentActivity", merchantPay)
+        assertNotNull(t2)
+        assertEquals(TransactionType.EXPENSE, t2!!.type)
+        assertEquals(1850L, t2.amountCents)
+        assertEquals("Luckin Coffee", t2.merchant)
+        assertEquals("餐饮", t2.categoryName)
+        assertEquals("CMB Debit Card(1234)", t2.paymentAccount)
+
+        // English Wallet & Pre-payment transfer screen MUST return null
+        val walletLines = listOf("13:00", "Wallet", "Balance", "¥27", "Bank Cards", "Relative Cards")
+        assertNull(WeChatAccessibilityParser.parse("UIPageFragmentActivity", walletLines))
+
+        val preTransferLines = listOf("13:00", "Transfer to 元谋人(*源)", "Weixin ID: KEV2846579", "Transfer amount", "¥0.01")
+        assertNull(WeChatAccessibilityParser.parse("UIPageFragmentActivity", preTransferLines))
+
+        // English income
+        val incomeLines = listOf("Money received", "¥50.00", "Deposited to Balance")
+        val t3 = WeChatAccessibilityParser.parse("UIPageFragmentActivity", incomeLines)
+        assertNotNull(t3)
+        assertEquals(TransactionType.INCOME, t3!!.type)
+        assertEquals(5000L, t3.amountCents)
+    }
 }
