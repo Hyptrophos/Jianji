@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.jianji.ledger.capture.AutoCaptureCoordinator
+import com.jianji.ledger.capture.CaptureDiagnostics
+import com.jianji.ledger.capture.PaymentAccessibilityService
 import com.jianji.ledger.capture.parser.BankSmsParser
 import com.jianji.ledger.capture.parser.NotificationBillParser
 import com.jianji.ledger.data.CsvCodec
@@ -58,6 +60,35 @@ class ParserTestActivity : AppCompatActivity() {
                 AutoCaptureCoordinator.submitCapturedEvent(this, parsed)
                 Toast.makeText(this, "已触发识别通知，请看状态栏（3秒无操作自动入账）", Toast.LENGTH_LONG).show()
             }
+        }
+
+        binding.btnRefreshDiag.setOnClickListener { refreshDiagnostics() }
+        binding.btnClearDiag.setOnClickListener {
+            CaptureDiagnostics.clear()
+            refreshDiagnostics()
+        }
+
+        refreshDiagnostics()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshDiagnostics()
+    }
+
+    private fun refreshDiagnostics() {
+        val statusText = if (PaymentAccessibilityService.isServiceConnected) {
+            "无障碍服务连接状态：运行中"
+        } else {
+            "无障碍服务连接状态：未连接（请去设置开启无障碍或检查是否被系统关闭）"
+        }
+        binding.tvServiceLiveStatus.text = statusText
+
+        val logs = CaptureDiagnostics.snapshot()
+        binding.tvDiagnosticsLog.text = if (logs.isEmpty()) {
+            "暂无日志。请先做一笔微信/支付宝操作，再回来点「刷新日志」。"
+        } else {
+            logs.joinToString("\n")
         }
     }
 }

@@ -5,6 +5,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.jianji.ledger.capture.parser.NotificationBillParser
 import com.jianji.ledger.data.AppPreferences
+import com.jianji.ledger.data.CsvCodec
 
 class PaymentNotificationService : NotificationListenerService() {
 
@@ -31,7 +32,22 @@ class PaymentNotificationService : NotificationListenerService() {
             text = text,
             bigText = bigText,
             timestampMs = postTime
-        ) ?: return
+        )
+        if (parsed == null) {
+            if ((pkg == PaymentAccessibilityService.PKG_WECHAT || pkg == PaymentAccessibilityService.PKG_ALIPAY) &&
+                (title.contains("微信支付") || title.contains("服务通知") || title.contains("支付宝"))
+            ) {
+                CaptureDiagnostics.record("通知监听", "通知未解析 (title=$title, len=${text.length})")
+            }
+            return
+        }
+
+        if (pkg == PaymentAccessibilityService.PKG_WECHAT || pkg == PaymentAccessibilityService.PKG_ALIPAY) {
+            CaptureDiagnostics.record(
+                "通知监听",
+                "通知识别成功 ¥${CsvCodec.formatCentsPlain(parsed.amountCents)} (${parsed.merchant})"
+            )
+        }
 
         AutoCaptureCoordinator.submitCapturedEvent(this, parsed)
     }

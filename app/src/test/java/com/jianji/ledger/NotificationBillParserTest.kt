@@ -97,4 +97,28 @@ class NotificationBillParserTest {
         assertEquals(TransactionType.EXPENSE, parsed!!.type)
         assertEquals(3500L, parsed.amountCents)
     }
+
+    @Test
+    fun parsesWeChatAutoDeductAndServiceNotificationVoucher() {
+        val autoDeduct = NotificationBillParser.parse(
+            packageName = "com.tencent.mm",
+            title = "微信支付",
+            text = "扣费成功，扣费金额12.00元，扣费商家：高德打车",
+            bigText = null
+        )
+        assertNotNull(autoDeduct)
+        assertEquals(TransactionType.EXPENSE, autoDeduct!!.type)
+        assertEquals(1200L, autoDeduct.amountCents)
+        assertEquals("高德打车", autoDeduct.merchant)
+
+        val serviceNotice = NotificationBillParser.parse(
+            packageName = "com.tencent.mm",
+            title = "服务通知",
+            text = "微信支付凭证：向瑞幸咖啡支付人民币29.00元",
+            bigText = null
+        )
+        assertNotNull(serviceNotice)
+        assertEquals(TransactionType.EXPENSE, serviceNotice!!.type)
+        assertEquals(2900L, serviceNotice.amountCents)
+    }
 }

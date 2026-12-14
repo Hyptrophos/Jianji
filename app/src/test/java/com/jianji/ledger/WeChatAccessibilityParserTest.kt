@@ -85,4 +85,95 @@ class WeChatAccessibilityParserTest {
             )
         )
     }
+
+    @Test
+    fun parsesSplitCurrencyLinesAndIntegerAmount() {
+        val decimalTexts = listOf(
+            "支付成功",
+            "美团外卖",
+            "¥",
+            "35.00",
+            "零钱",
+            "完成"
+        )
+        val p1 = WeChatAccessibilityParser.parse("WalletOrderInfoNewUI", decimalTexts)
+        assertNotNull(p1)
+        assertEquals(3500L, p1!!.amountCents)
+        assertEquals("美团外卖", p1.merchant)
+
+        val intTexts = listOf(
+            "支付成功",
+            "楼下早餐店",
+            "￥",
+            "12",
+            "完成"
+        )
+        val p2 = WeChatAccessibilityParser.parse("WalletOrderInfoNewUI", intTexts)
+        assertNotNull(p2)
+        assertEquals(1200L, p2!!.amountCents)
+        assertEquals("楼下早餐店", p2.merchant)
+    }
+
+    @Test
+    fun allowsSuccessScreenWithWeChatLedgerStatsAndSharePromo() {
+        val texts = listOf(
+            "支付成功",
+            "瑞幸咖啡",
+            "¥",
+            "18.50",
+            "微信记账本",
+            "本周支出统计 ¥135.00",
+            "发送给朋友",
+            "完成"
+        )
+        val parsed = WeChatAccessibilityParser.parse("WalletOrderInfoNewUI", texts)
+        assertNotNull(parsed)
+        assertEquals(TransactionType.EXPENSE, parsed!!.type)
+        assertEquals(1850L, parsed.amountCents)
+        assertEquals("瑞幸咖啡", parsed.merchant)
+    }
+
+    @Test
+    fun ignoresDiscountAmountBeforeActualPaidAmount() {
+        val texts = listOf(
+            "支付成功",
+            "立减2.00元",
+            "全家便利店",
+            "¥",
+            "35.00",
+            "招商银行信用卡(5678)",
+            "完成"
+        )
+        val parsed = WeChatAccessibilityParser.parse("WalletOrderInfoNewUI", texts)
+        assertNotNull(parsed)
+        assertEquals(3500L, parsed!!.amountCents)
+        assertEquals("全家便利店", parsed.merchant)
+    }
+
+    @Test
+    fun parsesTerminalTransferWaitAndPayCompletePhrasesAsExpense() {
+        val waitConfirm = listOf(
+            "待张三确认收款",
+            "¥",
+            "88.00",
+            "转账",
+            "完成"
+        )
+        val p1 = WeChatAccessibilityParser.parse("RemittanceResultUI", waitConfirm)
+        assertNotNull(p1)
+        assertEquals(TransactionType.EXPENSE, p1!!.type)
+        assertEquals(8800L, p1.amountCents)
+
+        val payDone = listOf(
+            "支付完成",
+            "星巴克",
+            "¥42.00",
+            "完成"
+        )
+        val p2 = WeChatAccessibilityParser.parse("WalletPaidOrderUI", payDone)
+        assertNotNull(p2)
+        assertEquals(TransactionType.EXPENSE, p2!!.type)
+        assertEquals(4200L, p2.amountCents)
+        assertEquals("星巴克", p2.merchant)
+    }
 }

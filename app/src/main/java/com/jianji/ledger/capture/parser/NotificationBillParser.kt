@@ -95,10 +95,15 @@ object NotificationBillParser {
         timestampMs: Long
     ): ParsedBillEvent? {
         val isWeChatPay = title.contains("微信支付") ||
-            fullText.contains("微信支付收款") ||
+            fullText.contains("微信支付") ||
             fullText.contains("付款金额") ||
+            fullText.contains("扣费金额") ||
+            fullText.contains("消费金额") ||
             fullText.contains("支付成功") ||
-            fullText.contains("已存入零钱")
+            fullText.contains("扣费成功") ||
+            fullText.contains("已存入零钱") ||
+            (title.contains("服务通知") &&
+                (fullText.contains("支付") || fullText.contains("扣费") || fullText.contains("付款")))
         if (!isWeChatPay) return null
 
         val amountCents = AmountExtractor.extractAmountCents(fullText) ?: return null
@@ -111,7 +116,7 @@ object NotificationBillParser {
             cleanedForDirection.contains("收到")
         val type = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
 
-        val merchant = extractLabeledValue(fullText, listOf("收款方", "付款商家", "商户"))
+        val merchant = extractLabeledValue(fullText, listOf("收款方", "付款商家", "扣费商家", "商户", "付款给"))
             .ifEmpty { if (isIncome) "微信收款" else "微信支付" }
         val account = extractLabeledValue(fullText, listOf("支付方式", "付款方式"))
         val category = if (type == TransactionType.INCOME) {

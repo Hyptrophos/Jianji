@@ -6,52 +6,89 @@ import com.jianji.ledger.model.TransactionType
 
 object WeChatAccessibilityParser {
 
+    data class ParseOutcome(
+        val event: ParsedBillEvent?,
+        val reason: String
+    )
+
     private val blockedHistoryMarkers = listOf(
         "全部账单", "账单详情", "账单明细", "零钱明细", "收支明细",
         "交易单号", "商户单号", "退款详情", "已退回", "定位到聊天位置", "查看收款记录",
-        "统计", "按住 说话", "发送", "切换到键盘", "表情"
+        "按住 说话", "切换到键盘", "表情"
     )
 
     private val successMarkers = listOf(
-        "支付成功", "付款成功", "已支付", "已收款", "待对方收款",
+        "支付成功", "付款成功", "支付完成", "付款完成",
+        "转账成功", "扣费成功", "免密支付成功",
+        "已支付", "已收款", "待对方收款",
         "对方已收钱", "已存入零钱", "你已发出转账", "红包已发出"
     )
 
-    private val ignoreExactLines = setOf(
-        "完成", "返回", "关闭", "支付成功", "付款成功", "微信支付", "商家小程序",
-        "收款方", "付款方式", "支付方式", "优惠", "当前状态", "转账时间", "收款时间",
-        "立即评价", "查看账单", "消费券", "商家优惠", "账单", "更多", "已收款",
-        "待对方收款", "对方已收钱", "已存入零钱", "微信红包"
+    private val successRegexes = listOf(
+        Regex("待[^\\n]{1,12}确认收款"),
+        Regex("已向[^\\n]{1,16}转账")
     )
+
+    private val discountNoiseMarkers = listOf(
+        "立减", "满减", "优惠", "代金券", "抵扣", "返现", "随机减"
+    )
+
+    private val ignoreExactLines = setOf(
+        "完成", "返回", "关闭", "支付成功", "付款成功", "支付完成", "付款完成",
+        "转账成功", "扣费成功", "免密支付成功", "微信支付", "商家小程序",
+        "微信记账本", "收款方", "付款方式", "支付方式", "优惠", "当前状态",
+        "转账时间", "收款时间", "立即评价", "查看账单", "消费券", "商家优惠",
+        "账单", "更多", "已收款", "待对方收款", "对方已收钱", "已存入零钱", "微信红包"
+    )
+
+    private val splitNumberRegex = Regex("^[+-]?[\\d,]+(?:\\.\\d{1,2})?$")
 
     fun parse(
         windowClassName: String,
         texts: List<String>,
         timestampMs: Long = System.currentTimeMillis()
-    ): ParsedBillEvent? {
-        val cleanLines = texts.map { it.trim() }.filter { it.isNotEmpty() }
-        if (cleanLines.isEmpty()) return null
+    ): ParsedBillEvent? = parseWithReason(windowClassName, texts, timestampMs).event
 
+    fun parseWithReason(
+        windowClassName: String,
+        texts: List<String>,
+        timestampMs: Long = System.currentTimeMillis()
+    ): ParseOutcome {
+        val rawClean = texts.map { it.trim() }.filter { it.isNotEmpty() }
+        if (rawClean.isEmpty()) return ParseOutcome(null, "empty_texts")
+
+        val cleanLines = mergeSplitCurrencyLines(rawClean)
         val joined = cleanLines.joinToString("\n")
 
         // Never capture inside chat windows or bill history lists.
         if (windowClassName.contains("ChattingUI", ignoreCase = true) ||
             windowClassName.contains("WalletBalanceDetailUI", ignoreCase = true)
         ) {
-            return null
+            return ParseOutcome(null, "blocked_window:$windowClassName")
         }
-        if (blockedHistoryMarkers.any { joined.contains(it) }) {
-            return null
+        val blockedHit = blockedHistoryMarkers.firstOrNull { joined.contains(it) }
+        if (blockedHit != null) {
+            return ParseOutcome(null, "blocked_marker:$blockedHit")
         }
 
         // Require explicit terminal success text; never treat window class names alone as payment success.
-        val hasSuccessMarker = successMarkers.any { joined.contains(it) }
+        val hasSuccessMarker = successMarkers.any { joined.contains(it) } ||
+            successRegexes.any { it.containsMatchIn(joined) }
 
-        if (!hasSuccessMarker) return null
+        if (!hasSuccessMarker) {
+            return ParseOutcome(null, "no_success_marker")
+        }
 
-        val amountCents = cleanLines.firstNotNullOfOrNull {
+        val amountLines = cleanLines.filterNot { line ->
+            discountNoiseMarkers.any { line.contains(it) }
+        }
+        val joinedNoDiscount = amountLines.joinToString("\n")
+        val amountCents = amountLines.firstNotNullOfOrNull {
             AmountExtractor.extractExactStandaloneAmountCents(it)
-        } ?: AmountExtractor.extractAmountCents(joined) ?: return null
+        }
+            ?: AmountExtractor.extractAmountCents(joinedNoDiscount)
+            ?: AmountExtractor.extractAmountCents(joined)
+            ?: return ParseOutcome(null, "no_amount")
 
         val isIncome = joined.contains("已收款") ||
             joined.contains("已存入零钱") ||
@@ -68,7 +105,7 @@ object WeChatAccessibilityParser {
         }
         val excluded = CategoryClassifier.isBudgetExcluded(type, "$merchant $joined")
 
-        return ParsedBillEvent(
+        val event = ParsedBillEvent(
             type = type,
             amountCents = amountCents,
             merchant = merchant.ifEmpty { if (isIncome) "微信收款" else "微信支付" },
@@ -81,6 +118,24 @@ object WeChatAccessibilityParser {
             isGenericGatewayMerchant = false,
             mentionsThirdPartyGateway = true
         )
+        return ParseOutcome(event, "ok")
+    }
+
+    private fun mergeSplitCurrencyLines(lines: List<String>): List<String> {
+        val merged = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            val cur = lines[i]
+            val next = lines.getOrNull(i + 1)
+            if ((cur == "¥" || cur == "￥") && next != null && splitNumberRegex.matches(next)) {
+                merged.add("¥$next")
+                i += 2
+            } else {
+                merged.add(cur)
+                i++
+            }
+        }
+        return merged
     }
 
     private fun extractMerchant(lines: List<String>, joined: String, isIncome: Boolean): String {
@@ -100,7 +155,10 @@ object WeChatAccessibilityParser {
         }
 
         // In WeChat WalletPayUI, the merchant name usually sits right before or right after the ¥xx.xx line.
-        val amountIdx = lines.indexOfFirst { AmountExtractor.extractExactStandaloneAmountCents(it) != null }
+        val amountIdx = lines.indexOfFirst { line ->
+            !discountNoiseMarkers.any { line.contains(it) } &&
+                AmountExtractor.extractExactStandaloneAmountCents(line) != null
+        }
         if (amountIdx > 0) {
             for (idx in (amountIdx - 1) downTo 0) {
                 val candidate = lines[idx]
@@ -141,8 +199,10 @@ object WeChatAccessibilityParser {
         if (text.length < 2 || text.length > 36) return false
         if (text in ignoreExactLines) return false
         if (isAmountLine(text)) return false
+        if (discountNoiseMarkers.any { text.contains(it) }) return false
         if (text.contains("银行") && text.contains("(")) return false
         if (text.startsWith("优惠") || text.startsWith("付款") || text.startsWith("支付")) return false
+        if (text.contains("记账本") || text.contains("本周支出")) return false
         if (text.matches(Regex("^\\d{4}[-/]\\d{2}.*"))) return false
         return true
     }
