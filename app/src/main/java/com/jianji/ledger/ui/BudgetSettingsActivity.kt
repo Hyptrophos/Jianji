@@ -32,6 +32,7 @@ class BudgetSettingsActivity : AppCompatActivity() {
         binding.btnBack.setOnClickListener { finish() }
 
         val config = prefs.getBudgetConfig()
+        binding.swNetExpenseMode.isChecked = config.useNetExpense
         binding.swDailyBudget.isChecked = config.daily.enabled
         binding.etDailyLimit.setText(CsvCodec.formatCentsPlain(config.daily.limitCents))
 
@@ -40,6 +41,11 @@ class BudgetSettingsActivity : AppCompatActivity() {
 
         binding.swMonthlyBudget.isChecked = config.monthly.enabled
         binding.etMonthlyLimit.setText(CsvCodec.formatCentsPlain(config.monthly.limitCents))
+
+        updateLimitLabels(config.useNetExpense)
+        binding.swNetExpenseMode.setOnCheckedChangeListener { _, isChecked ->
+            updateLimitLabels(isChecked)
+        }
 
         binding.etThresholds.setText(config.thresholdsPercent.joinToString(","))
 
@@ -71,7 +77,8 @@ class BudgetSettingsActivity : AppCompatActivity() {
             daily = PeriodBudgetRule(BudgetPeriodType.DAILY, binding.swDailyBudget.isChecked, dailyCents),
             weekly = PeriodBudgetRule(BudgetPeriodType.WEEKLY, binding.swWeeklyBudget.isChecked, weeklyCents),
             monthly = PeriodBudgetRule(BudgetPeriodType.MONTHLY, binding.swMonthlyBudget.isChecked, monthlyCents),
-            thresholdsPercent = thresholds
+            thresholdsPercent = thresholds,
+            useNetExpense = binding.swNetExpenseMode.isChecked
         )
         val budgetChanged = newConfig != oldConfig
         prefs.saveBudgetConfig(newConfig)
@@ -94,6 +101,26 @@ class BudgetSettingsActivity : AppCompatActivity() {
         }
         Toast.makeText(this, "预算与小组件配置已保存", Toast.LENGTH_SHORT).show()
         finish()
+    }
+
+    private fun updateLimitLabels(useNet: Boolean) {
+        if (useNet) {
+            binding.tvBudgetLimitsTitle.text = "相对支出（净支出）上限设置"
+            binding.swDailyBudget.text = "启用日净支出上限"
+            binding.etDailyLimit.hint = "日相对支出上限（元），如 100"
+            binding.swWeeklyBudget.text = "启用周净支出上限（每周一起算）"
+            binding.etWeeklyLimit.hint = "周相对支出上限（元），如 700"
+            binding.swMonthlyBudget.text = "启用月净支出上限（每月1号起算）"
+            binding.etMonthlyLimit.hint = "月相对支出上限（元），如 3000"
+        } else {
+            binding.tvBudgetLimitsTitle.text = "周期预算设置（可同时开启）"
+            binding.swDailyBudget.text = "启用日预算"
+            binding.etDailyLimit.hint = "日预算金额（元），如 100"
+            binding.swWeeklyBudget.text = "启用周预算（每周一起算）"
+            binding.etWeeklyLimit.hint = "周预算金额（元），如 700"
+            binding.swMonthlyBudget.text = "启用月预算（每月1号起算）"
+            binding.etMonthlyLimit.hint = "月预算金额（元），如 3000"
+        }
     }
 
     private fun parseCentsOrDefault(raw: String?, fallback: Long): Long {

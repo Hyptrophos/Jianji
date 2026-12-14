@@ -16,6 +16,12 @@ data class BudgetAlertTrigger(
 
 object BudgetEngine {
 
+    fun effectiveSpentCents(
+        expenseCents: Long,
+        incomeCents: Long,
+        useNetExpense: Boolean
+    ): Long = if (useNetExpense) expenseCents - incomeCents else expenseCents
+
     fun periodRange(periodType: BudgetPeriodType, nowMs: Long): Pair<Long, Long> {
         val cal = Calendar.getInstance().apply {
             timeInMillis = nowMs

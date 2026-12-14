@@ -45,13 +45,19 @@ class LedgerWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_TOGGLE_PRIVACY) {
+        val action = intent.action
+        if (action == ACTION_TOGGLE_PRIVACY || action == ACTION_TOGGLE_NET_MODE) {
             val pending = goAsync()
             val appCtx = context.applicationContext
             ioScope.launch {
                 try {
                     val prefs = AppPreferences(appCtx)
-                    prefs.privacyMasked = !prefs.privacyMasked
+                    if (action == ACTION_TOGGLE_PRIVACY) {
+                        prefs.privacyMasked = !prefs.privacyMasked
+                    } else {
+                        prefs.useNetExpense = !prefs.useNetExpense
+                        prefs.clearFiredBudgetAlerts()
+                    }
                     updateAllSync(appCtx)
                 } finally {
                     pending.finish()
@@ -62,6 +68,7 @@ class LedgerWidgetProvider : AppWidgetProvider() {
 
     companion object {
         private const val ACTION_TOGGLE_PRIVACY = "com.jianji.ledger.WIDGET_TOGGLE_PRIVACY"
+        private const val ACTION_TOGGLE_NET_MODE = "com.jianji.ledger.WIDGET_TOGGLE_NET_MODE"
         private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         fun refreshAll(context: Context) {
@@ -90,11 +97,12 @@ class LedgerWidgetProvider : AppWidgetProvider() {
             val now = System.currentTimeMillis()
             val masked = prefs.privacyMasked
 
+            val budgetConfig = prefs.getBudgetConfig()
+            val useNet = budgetConfig.useNetExpense
             val (todayStart, todayEnd) = BudgetEngine.periodRange(BudgetPeriodType.DAILY, now)
-            val todayExpense = repo.sumBudgetExpenseInRange(todayStart, todayEnd)
+            val todayEffectiveExpense = repo.sumEffectiveBudgetSpentInRange(todayStart, todayEnd, useNet)
             val todayIncome = repo.sumTotalInRange(TransactionType.INCOME, todayStart, todayEnd)
 
-            val budgetConfig = prefs.getBudgetConfig()
             val metric = prefs.widgetSecondMetric
 
             val targetRule = when (metric) {
@@ -112,24 +120,43 @@ class LedgerWidgetProvider : AppWidgetProvider() {
                 R.id.btnWidgetEye,
                 if (masked) R.drawable.ic_eye_closed else R.drawable.ic_eye_open
             )
-            views.setTextViewText(R.id.tvWidgetPrimaryLabel, "今日支出")
             views.setTextViewText(
-                R.id.tvWidgetPrimaryAmount,
-                if (masked) "****" else CsvCodec.formatCentsPlain(todayExpense)
+                R.id.tvWidgetPrimaryLabel,
+                if (useNet) "今日净支出 ⇄" else "今日支出 ⇄"
             )
+            if (masked) {
+                views.setTextViewText(R.id.tvWidgetCurrencyPrefix, "¥")
+                views.setTextViewText(R.id.tvWidgetPrimaryAmount, "****")
+            } else if (todayEffectiveExpense < 0L) {
+                views.setTextViewText(R.id.tvWidgetCurrencyPrefix, "-¥")
+                views.setTextViewText(
+                    R.id.tvWidgetPrimaryAmount,
+                    CsvCodec.formatCentsPlain(-todayEffectiveExpense)
+                )
+            } else {
+                views.setTextViewText(R.id.tvWidgetCurrencyPrefix, "¥")
+                views.setTextViewText(
+                    R.id.tvWidgetPrimaryAmount,
+                    CsvCodec.formatCentsPlain(todayEffectiveExpense)
+                )
+            }
 
             if (targetRule != null && targetRule.limitCents > 0L) {
                 val (pStart, pEnd) = BudgetEngine.periodRange(targetRule.periodType, now)
-                val spent = repo.sumBudgetExpenseInRange(pStart, pEnd)
+                val spent = repo.sumEffectiveBudgetSpentInRange(pStart, pEnd, useNet)
                 val remaining = targetRule.limitCents - spent
                 val labelPrefix = when (targetRule.periodType) {
                     BudgetPeriodType.DAILY -> "今日"
                     BudgetPeriodType.WEEKLY -> "本周"
                     BudgetPeriodType.MONTHLY -> "本月"
                 }
-                val label = if (remaining < 0L) "${labelPrefix}超支" else "${labelPrefix}剩余"
+                val label = if (remaining < 0L) {
+                    if (useNet) "${labelPrefix}净超支" else "${labelPrefix}超支"
+                } else {
+                    if (useNet) "${labelPrefix}净余" else "${labelPrefix}剩余"
+                }
                 val displayCents = if (remaining < 0L) -remaining else remaining
-                val rawPct = ((spent * 100L) / targetRule.limitCents).toInt()
+                val rawPct = if (spent <= 0L) 0 else ((spent * 100L) / targetRule.limitCents).toInt()
                 val clampedPct = rawPct.coerceIn(0, 100)
 
                 views.setTextViewText(R.id.tvWidgetSecondaryLabel, label)
@@ -186,6 +213,17 @@ class LedgerWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             views.setOnClickPendingIntent(R.id.btnWidgetQuickAdd, quickAddPending)
+
+            val toggleNetIntent = Intent(context, LedgerWidgetProvider::class.java).apply {
+                action = ACTION_TOGGLE_NET_MODE
+            }
+            val toggleNetPending = PendingIntent.getBroadcast(
+                context,
+                1004,
+                toggleNetIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.tvWidgetPrimaryLabel, toggleNetPending)
 
             manager.updateAppWidget(appWidgetId, views)
         }

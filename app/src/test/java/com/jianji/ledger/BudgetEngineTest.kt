@@ -63,4 +63,57 @@ class BudgetEngineTest {
         assertEquals(Calendar.MONDAY, startCal.get(Calendar.DAY_OF_WEEK))
         assertEquals(7 * 24 * 60 * 60 * 1000L, endMs - startMs)
     }
+
+    @Test
+    fun netExpenseModeOffsetsIncomeForCashExchangeAndCapsUsageAtZeroWhenNegative() {
+        val config = BudgetConfig(
+            daily = PeriodBudgetRule(BudgetPeriodType.DAILY, true, 100_00L),
+            weekly = PeriodBudgetRule(BudgetPeriodType.WEEKLY, false, 700_00L),
+            monthly = PeriodBudgetRule(BudgetPeriodType.MONTHLY, true, 3000_00L),
+            thresholdsPercent = listOf(80, 100),
+            useNetExpense = true
+        )
+
+        // Scenario 1: Spend ¥500 + receive ¥500 cash exchange -> net ¥0, 0% usage, 0 alerts
+        val netZero = BudgetEngine.effectiveSpentCents(500_00L, 500_00L, config.useNetExpense)
+        assertEquals(0L, netZero)
+        val triggersZero = BudgetEngine.evaluateThresholds(
+            config = config,
+            spentByPeriod = mapOf(
+                BudgetPeriodType.DAILY to netZero,
+                BudgetPeriodType.MONTHLY to netZero
+            ),
+            nowMs = 1_700_000_000_000L,
+            hasAlreadyFired = { _, _, _ -> false }
+        )
+        assertEquals(0, triggersZero.size)
+
+        // Scenario 2: Receive ¥500 before paying back -> net -¥500 -> BudgetStatus usage 0%, 0 alerts
+        val netNegative = BudgetEngine.effectiveSpentCents(0L, 500_00L, config.useNetExpense)
+        assertEquals(-500_00L, netNegative)
+        val negStatus = com.jianji.ledger.model.BudgetStatus(
+            periodType = BudgetPeriodType.MONTHLY,
+            periodKey = "2026-12",
+            limitCents = 3000_00L,
+            spentCents = netNegative
+        )
+        assertEquals(0, negStatus.usagePercent)
+        assertEquals(3500_00L, negStatus.remainingCents)
+
+        // Scenario 3: Spend ¥3000 - receive ¥500 = net ¥2500 (83% of ¥3000) -> fires 80% threshold
+        val netTrigger = BudgetEngine.effectiveSpentCents(3000_00L, 500_00L, config.useNetExpense)
+        assertEquals(2500_00L, netTrigger)
+        val triggers80 = BudgetEngine.evaluateThresholds(
+            config = config,
+            spentByPeriod = mapOf(
+                BudgetPeriodType.DAILY to 50_00L,
+                BudgetPeriodType.MONTHLY to netTrigger
+            ),
+            nowMs = 1_700_000_000_000L,
+            hasAlreadyFired = { _, _, _ -> false }
+        )
+        assertEquals(1, triggers80.size)
+        assertEquals(BudgetPeriodType.MONTHLY, triggers80[0].periodType)
+        assertEquals(80, triggers80[0].thresholdPercent)
+    }
 }

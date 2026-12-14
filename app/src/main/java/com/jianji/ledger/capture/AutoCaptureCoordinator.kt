@@ -264,7 +264,7 @@ object AutoCaptureCoordinator {
         val spentMap = hashMapOf<BudgetPeriodType, Long>()
         for (rule in config.activeRules()) {
             val (start, end) = BudgetEngine.periodRange(rule.periodType, nowMs)
-            spentMap[rule.periodType] = repo.sumBudgetExpenseInRange(start, end)
+            spentMap[rule.periodType] = repo.sumEffectiveBudgetSpentInRange(start, end, config.useNetExpense)
         }
         val triggers = BudgetEngine.evaluateThresholds(
             config = config,

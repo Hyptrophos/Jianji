@@ -140,7 +140,7 @@ class MainActivity : AppCompatActivity() {
             val data = withContext(Dispatchers.IO) {
                 val (dayStart, dayEnd) = BudgetEngine.periodRange(BudgetPeriodType.DAILY, now)
                 val (monthStart, monthEnd) = BudgetEngine.periodRange(BudgetPeriodType.MONTHLY, now)
-                val todayExpense = repo.sumBudgetExpenseInRange(dayStart, dayEnd)
+                val todayExpense = repo.sumEffectiveBudgetSpentInRange(dayStart, dayEnd, config.useNetExpense)
                 val monthExpense = repo.sumBudgetExpenseInRange(monthStart, monthEnd)
                 val monthIncome = repo.sumTotalInRange(TransactionType.INCOME, monthStart, monthEnd)
 
@@ -150,7 +150,7 @@ class MainActivity : AppCompatActivity() {
 
                 val primarySpent = if (primaryRule != null && primaryRule.limitCents > 0L) {
                     val (pStart, pEnd) = BudgetEngine.periodRange(primaryRule.periodType, now)
-                    repo.sumBudgetExpenseInRange(pStart, pEnd)
+                    repo.sumEffectiveBudgetSpentInRange(pStart, pEnd, config.useNetExpense)
                 } else {
                     0L
                 }
@@ -166,7 +166,7 @@ class MainActivity : AppCompatActivity() {
                 val reportBudgets = if (tabSnapshot == 1) {
                     config.activeRules().map { rule ->
                         val (pStart, pEnd) = BudgetEngine.periodRange(rule.periodType, now)
-                        rule to repo.sumBudgetExpenseInRange(pStart, pEnd)
+                        rule to repo.sumEffectiveBudgetSpentInRange(pStart, pEnd, config.useNetExpense)
                     }
                 } else {
                     emptyList()
@@ -174,6 +174,7 @@ class MainActivity : AppCompatActivity() {
 
                 MainUiSnapshot(
                     masked = masked,
+                    useNetExpense = config.useNetExpense,
                     todayExpense = todayExpense,
                     monthExpense = monthExpense,
                     monthIncome = monthIncome,
@@ -199,6 +200,7 @@ class MainActivity : AppCompatActivity() {
 
     private data class MainUiSnapshot(
         val masked: Boolean,
+        val useNetExpense: Boolean,
         val todayExpense: Long,
         val monthExpense: Long,
         val monthIncome: Long,
@@ -216,7 +218,8 @@ class MainActivity : AppCompatActivity() {
             if (masked) R.drawable.ic_eye_closed else R.drawable.ic_eye_open
         )
 
-        binding.tvTodayExpense.text = if (masked) "****" else CsvCodec.formatCentsPlain(data.todayExpense)
+        binding.tvTodayExpenseLabel.text = if (data.useNetExpense) "今日净支出 (元)" else "今日支出 (元)"
+        binding.tvTodayExpense.text = if (masked) "****" else formatSignedPlain(data.todayExpense)
         binding.tvMonthExpense.text = if (masked) "****" else CsvCodec.formatCentsPlain(data.monthExpense)
         binding.tvMonthIncome.text = if (masked) "****" else CsvCodec.formatCentsPlain(data.monthIncome)
 
@@ -225,11 +228,13 @@ class MainActivity : AppCompatActivity() {
             binding.layoutHeaderBudget.visibility = View.VISIBLE
             val spent = data.primarySpent
             val remain = primaryRule.limitCents - spent
-            val pct = ((spent * 100L) / primaryRule.limitCents).toInt()
+            val pct = if (spent <= 0L) 0 else ((spent * 100L) / primaryRule.limitCents).toInt()
             val label = if (remain < 0L) {
-                "${primaryRule.periodType.label}超支 ¥${if (masked) "****" else CsvCodec.formatCentsPlain(-remain)}"
+                val word = if (data.useNetExpense) "净超支" else "超支"
+                "${primaryRule.periodType.label}$word ¥${if (masked) "****" else CsvCodec.formatCentsPlain(-remain)}"
             } else {
-                "${primaryRule.periodType.label}剩余 ¥${if (masked) "****" else CsvCodec.formatCentsPlain(remain)}"
+                val word = if (data.useNetExpense) "净余" else "剩余"
+                "${primaryRule.periodType.label}$word ¥${if (masked) "****" else CsvCodec.formatCentsPlain(remain)}"
             }
             binding.tvHeaderBudgetLabel.text = label
             binding.tvHeaderBudgetPercent.text = "$pct%"
@@ -240,6 +245,10 @@ class MainActivity : AppCompatActivity() {
 
         adapter.submitTransactions(data.allTransactions, masked)
         binding.layoutEmpty.visibility = if (data.allTransactions.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun formatSignedPlain(cents: Long): String {
+        return if (cents < 0L) "-${CsvCodec.formatCentsPlain(-cents)}" else CsvCodec.formatCentsPlain(cents)
     }
 
     private fun renderReports(data: MainUiSnapshot, period: BudgetPeriodType) {
@@ -275,11 +284,12 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             for ((rule, spent) in data.reportBudgets) {
-                val pct = ((spent * 100L) / rule.limitCents).toInt()
+                val pct = if (spent <= 0L) 0 else ((spent * 100L) / rule.limitCents).toInt()
                 val title = TextView(this).apply {
-                    val spentStr = if (masked) "****" else CsvCodec.formatCentsPlain(spent)
+                    val spentStr = if (masked) "****" else formatSignedPlain(spent)
                     val limitStr = if (masked) "****" else CsvCodec.formatCentsPlain(rule.limitCents)
-                    text = "${rule.periodType.label}：已用 ¥$spentStr / ¥$limitStr ($pct%)"
+                    val usedWord = if (data.useNetExpense) "净消耗" else "已用"
+                    text = "${rule.periodType.label}：$usedWord ¥$spentStr / ¥$limitStr ($pct%)"
                     setTextColor(
                         if (pct >= 100) getColor(R.color.status_red)
                         else getColor(R.color.text_secondary)

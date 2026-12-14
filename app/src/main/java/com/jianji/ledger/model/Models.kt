@@ -118,7 +118,8 @@ data class BudgetConfig(
     val daily: PeriodBudgetRule = PeriodBudgetRule(BudgetPeriodType.DAILY, false, 100_00L),
     val weekly: PeriodBudgetRule = PeriodBudgetRule(BudgetPeriodType.WEEKLY, false, 700_00L),
     val monthly: PeriodBudgetRule = PeriodBudgetRule(BudgetPeriodType.MONTHLY, true, 3000_00L),
-    val thresholdsPercent: List<Int> = listOf(80, 100)
+    val thresholdsPercent: List<Int> = listOf(80, 100),
+    val useNetExpense: Boolean = false
 ) {
     fun activeRules(): List<PeriodBudgetRule> =
         listOf(daily, weekly, monthly).filter { it.enabled && it.limitCents > 0L }
@@ -134,7 +135,7 @@ data class BudgetStatus(
         get() = limitCents - spentCents
 
     val usagePercent: Int
-        get() = if (limitCents <= 0L) 0 else ((spentCents * 100L) / limitCents).toInt()
+        get() = if (limitCents <= 0L || spentCents <= 0L) 0 else ((spentCents * 100L) / limitCents).toInt()
 }
 
 data class CategoryItem(

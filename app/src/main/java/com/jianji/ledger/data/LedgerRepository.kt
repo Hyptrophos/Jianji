@@ -3,6 +3,7 @@ package com.jianji.ledger.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import com.jianji.ledger.budget.BudgetEngine
 import com.jianji.ledger.capture.PendingCommitStore
 import com.jianji.ledger.data.LedgerDbHelper.Companion.COL_AMOUNT_CENTS
 import com.jianji.ledger.data.LedgerDbHelper.Companion.COL_CATEGORY
@@ -291,6 +292,39 @@ class LedgerRepository private constructor(
         ).use { cursor ->
             return if (cursor.moveToFirst()) cursor.getLong(0) else 0L
         }
+    }
+
+    fun sumBudgetIncomeInRange(startMs: Long, endMs: Long): Long {
+        val db = dbHelper.readableDatabase
+        db.rawQuery(
+            """
+            SELECT COALESCE(SUM($COL_AMOUNT_CENTS), 0)
+            FROM $TABLE_TRANSACTIONS
+            WHERE $COL_STATUS = ?
+              AND $COL_TYPE = ?
+              AND $COL_EXCLUDE_BUDGET = 0
+              AND $COL_TIMESTAMP_MS >= ?
+              AND $COL_TIMESTAMP_MS < ?
+            """.trimIndent(),
+            arrayOf(
+                RecordStatus.COMMITTED.code.toString(),
+                TransactionType.INCOME.code.toString(),
+                startMs.toString(),
+                endMs.toString()
+            )
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getLong(0) else 0L
+        }
+    }
+
+    fun sumEffectiveBudgetSpentInRange(
+        startMs: Long,
+        endMs: Long,
+        useNetExpense: Boolean
+    ): Long {
+        val expense = sumBudgetExpenseInRange(startMs, endMs)
+        val income = if (useNetExpense) sumBudgetIncomeInRange(startMs, endMs) else 0L
+        return BudgetEngine.effectiveSpentCents(expense, income, useNetExpense)
     }
 
     fun sumTotalInRange(type: TransactionType, startMs: Long, endMs: Long): Long {

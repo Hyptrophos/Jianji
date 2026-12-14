@@ -44,6 +44,10 @@ class AppPreferences(context: Context) {
         get() = WidgetSecondMetric.fromCode(prefs.getString(KEY_WIDGET_SECOND_METRIC, null))
         set(value) = prefs.edit().putString(KEY_WIDGET_SECOND_METRIC, value.code).apply()
 
+    var useNetExpense: Boolean
+        get() = prefs.getBoolean(KEY_USE_NET_EXPENSE, false)
+        set(value) = prefs.edit().putBoolean(KEY_USE_NET_EXPENSE, value).apply()
+
     var envelopeV2Migrated: Boolean
         get() = prefs.getBoolean(KEY_ENVELOPE_V2_MIGRATED, false)
         set(value) = prefs.edit().putBoolean(KEY_ENVELOPE_V2_MIGRATED, value).apply()
@@ -74,7 +78,8 @@ class AppPreferences(context: Context) {
             daily = PeriodBudgetRule(BudgetPeriodType.DAILY, dailyEnabled, dailyLimit),
             weekly = PeriodBudgetRule(BudgetPeriodType.WEEKLY, weeklyEnabled, weeklyLimit),
             monthly = PeriodBudgetRule(BudgetPeriodType.MONTHLY, monthlyEnabled, monthlyLimit),
-            thresholdsPercent = thresholds
+            thresholdsPercent = thresholds,
+            useNetExpense = useNetExpense
         )
     }
 
@@ -90,6 +95,7 @@ class AppPreferences(context: Context) {
                 KEY_THRESHOLDS,
                 config.thresholdsPercent.distinct().sorted().joinToString(",")
             )
+            .putBoolean(KEY_USE_NET_EXPENSE, config.useNetExpense)
             .apply()
     }
 
@@ -140,6 +146,7 @@ class AppPreferences(context: Context) {
         private const val KEY_MONTHLY_ENABLED = "budget_monthly_enabled"
         private const val KEY_MONTHLY_LIMIT = "budget_monthly_limit"
         private const val KEY_THRESHOLDS = "budget_thresholds"
+        private const val KEY_USE_NET_EXPENSE = "budget_use_net_expense"
         private const val KEY_FIRED_ALERTS = "fired_budget_alerts"
     }
 }
