@@ -9,6 +9,9 @@ import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import com.jianji.ledger.data.AppPreferences
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,6 +42,10 @@ object LocalLlmEngine {
     @Volatile
     private var llmInference: LlmInference? = null
 
+    // Model files must never be replaced or removed while native inference is using them.
+    @Volatile
+    private var modelUpdating: Boolean = false
+
     private val idleReleaseRunnable = Runnable {
         synchronized(engineLock) {
             if (inFlight.get()) {
@@ -55,11 +62,13 @@ object LocalLlmEngine {
     }
 
     fun hasInstalledModel(context: Context): Boolean {
+        if (modelUpdating) return false
         val f = modelFile(context)
         return f.exists() && f.isFile && f.length() >= MIN_MODEL_BYTES
     }
 
     fun isReady(context: Context): Boolean {
+        if (modelUpdating) return false
         val appCtx = context.applicationContext
         return AppPreferences(appCtx).localAiEnabled && hasInstalledModel(appCtx)
     }
@@ -76,12 +85,15 @@ object LocalLlmEngine {
         }
         val destFile = modelFile(appCtx)
         val dir = destFile.parentFile ?: throw IllegalStateException("模型目录创建失败")
-        if (!dir.exists() && !dir.mkdirs()) {
-            throw IllegalStateException("无法创建模型目录")
-        }
         val tempFile = File(dir, "local_bill_model.task.tmp")
         var total = 0L
+        beginModelUpdate()
         try {
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw IllegalStateException("无法创建模型目录")
+            }
+            recoverInterruptedModelReplacement(destFile)
+            tempFile.delete()
             val input = appCtx.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("无法读取所选模型文件")
             input.use { stream ->
@@ -89,27 +101,23 @@ object LocalLlmEngine {
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val read = stream.read(buf)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_MODEL_BYTES) {
+                        if (read < 0) break
+                        if (read == 0) continue
+                        if (read.toLong() > MAX_MODEL_BYTES - total) {
                             throw IllegalArgumentException("模型文件超过 2.5 GB 限制")
                         }
+                        total += read
                         out.write(buf, 0, read)
                     }
-                    out.flush()
+                    out.fd.sync()
                 }
             }
             if (total < MIN_MODEL_BYTES) {
                 throw IllegalArgumentException("文件过小，不像有效的离线大模型包（至少需要 10 MB）")
             }
 
-            releaseNow()
-            if (destFile.exists() && !destFile.delete()) {
-                throw IllegalStateException("旧模型文件替换失败")
-            }
-            if (!tempFile.renameTo(destFile)) {
-                throw IllegalStateException("模型文件落盘失败")
-            }
+            // Previous model remains intact until the staged file is completely synced and moved.
+            replaceModelFileSafely(tempFile, destFile)
 
             val prefs = AppPreferences(appCtx)
             prefs.localAiModelName = displayName.ifBlank { RECOMMENDED_MODEL_FILE }
@@ -119,20 +127,88 @@ object LocalLlmEngine {
         } catch (t: Throwable) {
             runCatching { tempFile.delete() }
             throw t
+        } finally {
+            endModelUpdate()
         }
     }
 
     fun removeInstalledModel(context: Context) {
         val appCtx = context.applicationContext
-        releaseNow()
         val f = modelFile(appCtx)
-        if (f.exists()) {
-            runCatching { f.delete() }
+        beginModelUpdate()
+        try {
+            recoverInterruptedModelReplacement(f)
+            if (f.exists() && !f.delete()) {
+                throw IllegalStateException("模型文件删除失败，设置未更改")
+            }
+            val prefs = AppPreferences(appCtx)
+            prefs.localAiEnabled = false
+            prefs.localAiModelName = ""
+            prefs.localAiModelSizeBytes = 0L
+        } finally {
+            endModelUpdate()
         }
-        val prefs = AppPreferences(appCtx)
-        prefs.localAiEnabled = false
-        prefs.localAiModelName = ""
-        prefs.localAiModelSizeBytes = 0L
+    }
+
+    private fun beginModelUpdate() {
+        synchronized(engineLock) {
+            if (modelUpdating) throw IllegalStateException("模型正在导入或删除，请稍后重试")
+            if (inFlight.get()) throw IllegalStateException("模型推理正在进行，请等待完成后再更换模型")
+            modelUpdating = true
+            releaseRequested.set(false)
+            cancelIdleReleaseLocked()
+            closeInferenceLocked()
+        }
+    }
+
+    private fun endModelUpdate() {
+        synchronized(engineLock) {
+            modelUpdating = false
+        }
+    }
+
+    private fun recoverInterruptedModelReplacement(destFile: File) {
+        val parent = destFile.parentFile ?: return
+        val backup = File(parent, "local_bill_model.task.bak")
+        if (!destFile.exists() && backup.exists()) {
+            if (!backup.renameTo(destFile)) {
+                throw IllegalStateException("检测到上次模型替换未完成，旧模型备份恢复失败")
+            }
+        } else if (destFile.exists() && backup.exists()) {
+            backup.delete()
+        }
+    }
+
+    private fun replaceModelFileSafely(tempFile: File, destFile: File) {
+        val parent = destFile.parentFile ?: throw IllegalStateException("模型目录无效")
+        val backup = File(parent, "local_bill_model.task.bak")
+        try {
+            Files.move(
+                tempFile.toPath(),
+                destFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING
+            )
+            backup.delete()
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Fall through to backup/rollback replacement below.
+        } catch (_: UnsupportedOperationException) {
+            // Fall through to backup/rollback replacement below.
+        }
+
+        backup.delete()
+        val hadOld = destFile.exists()
+        if (hadOld && !destFile.renameTo(backup)) {
+            throw IllegalStateException("无法暂存旧模型，已保留原模型")
+        }
+        if (!tempFile.renameTo(destFile)) {
+            if (hadOld && !backup.renameTo(destFile)) {
+                throw IllegalStateException("新模型安装失败，且旧模型回滚失败；旧模型备份保留在模型目录")
+            }
+            throw IllegalStateException("模型文件落盘失败，已恢复旧模型")
+        }
+        backup.delete()
     }
 
     /**
@@ -144,7 +220,7 @@ object LocalLlmEngine {
         if (!isReady(appCtx)) return null to "not_ready"
 
         val acquired = synchronized(engineLock) {
-            if (inFlight.compareAndSet(false, true)) {
+            if (!modelUpdating && inFlight.compareAndSet(false, true)) {
                 releaseRequested.set(false)
                 cancelIdleReleaseLocked()
                 true
@@ -194,21 +270,44 @@ object LocalLlmEngine {
     }
 
     private fun getOrCreateInferenceIfActive(appCtx: Context): LlmInference? {
-        synchronized(engineLock) {
-            if (releaseRequested.get()) return null
+        val modelPath = synchronized(engineLock) {
+            if (releaseRequested.get() || modelUpdating) return null
             llmInference?.let { return it }
             val file = modelFile(appCtx)
-            if (!file.exists()) return null
-            val options = LlmInference.LlmInferenceOptions.builder()
-                .setModelPath(file.absolutePath)
-                .setMaxTokens(512)
-                .setMaxTopK(16)
-                .setPreferredBackend(LlmInference.Backend.CPU)
-                .build()
-            return LlmInference.createFromOptions(appCtx, options).also {
-                llmInference = it
+            runCatching { recoverInterruptedModelReplacement(file) }
+            if (!file.exists() || !file.isFile || file.length() < MIN_MODEL_BYTES) return null
+            file.absolutePath
+        }
+
+        // Load native weights outside engineLock so releaseNow() on Main thread never blocks behind init.
+        val options = LlmInference.LlmInferenceOptions.builder()
+            .setModelPath(modelPath)
+            .setMaxTokens(512)
+            .setMaxTopK(16)
+            .setPreferredBackend(LlmInference.Backend.CPU)
+            .build()
+        val created = LlmInference.createFromOptions(appCtx, options)
+
+        var discarded: LlmInference? = null
+        val chosen = synchronized(engineLock) {
+            if (releaseRequested.get() || modelUpdating) {
+                discarded = created
+                null
+            } else {
+                val existing = llmInference
+                if (existing != null) {
+                    discarded = created
+                    existing
+                } else {
+                    llmInference = created
+                    created
+                }
             }
         }
+        if (discarded != null) {
+            runCatching { discarded?.close() }
+        }
+        return chosen
     }
 
     private fun finishRequest() {

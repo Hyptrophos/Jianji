@@ -167,10 +167,20 @@ object LocalAiBillParser {
         return null
     }
 
+    fun isCategoryValidForType(category: String, type: TransactionType): Boolean {
+        val clean = category.trim()
+        return when (type) {
+            TransactionType.EXPENSE -> clean in EXPENSE_CATEGORIES
+            TransactionType.INCOME -> clean in INCOME_CATEGORIES
+            TransactionType.OTHER -> clean == "其他"
+        }
+    }
+
     fun parseAndValidateVerdict(
         llmOutput: String,
         rawText: String,
-        heroAmountHintCents: Long? = null
+        heroAmountHintCents: Long? = null,
+        requireUnambiguousAmount: Boolean = true
     ): LocalAiBillVerdict? {
         val fields = extractJsonFields(llmOutput)
         val isBillRaw = fields["is_bill"]?.trim()?.lowercase() ?: return null
@@ -202,11 +212,17 @@ object LocalAiBillParser {
         val amountCents = AmountExtractor.parseCents(cleanedAmount) ?: return null
 
         // Hard anti-hallucination check: AI cannot invent an amount absent from the source text/hero OCR box.
-        val allowedAmounts = LinkedHashSet<Long>()
-        allowedAmounts.addAll(AmountExtractor.extractAllCandidateAmountsCents(rawText))
-        heroAmountHintCents?.takeIf { it > 0L }?.let { allowedAmounts.add(it) }
-        if (amountCents !in allowedAmounts) {
-            return null
+        val textAmounts = AmountExtractor.extractAllCandidateAmountsCents(rawText)
+            .filter { it > 0L }
+            .toSet()
+        val heroAmount = heroAmountHintCents?.takeIf { it > 0L }
+
+        if (heroAmount != null) {
+            if (amountCents != heroAmount) return null
+        } else {
+            if (amountCents !in textAmounts) return null
+            // Refuse ambiguous multi-amount AI fallback instead of guessing between original price/discount/paid.
+            if (requireUnambiguousAmount && textAmounts.size != 1) return null
         }
 
         val type = when (fields["type"]?.trim()?.lowercase()) {

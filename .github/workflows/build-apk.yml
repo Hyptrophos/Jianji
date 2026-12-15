@@ -66,6 +66,6 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JianJi-v1.0.13-CI-APK
+          name: JianJi-v1.0.14-CI-APK
           path: app/build/outputs/apk/**/*.apk
           retention-days: 14

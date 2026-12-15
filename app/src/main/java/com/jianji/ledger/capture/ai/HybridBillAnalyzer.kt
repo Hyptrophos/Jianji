@@ -56,11 +56,22 @@ object HybridBillAnalyzer {
             return HybridResult(ruleEvent, usedAi = false, aiNote = "ai_err:${err ?: "empty"}", elapsedMs = elapsed)
         }
 
-        val verdict = LocalAiBillParser.parseAndValidateVerdict(reply, rawText, heroAmountHintCents)
-            ?: return HybridResult(ruleEvent, usedAi = true, aiNote = "ai_invalid_fallback", elapsedMs = elapsed)
+        val verdict = LocalAiBillParser.parseAndValidateVerdict(
+            llmOutput = reply,
+            rawText = rawText,
+            // For a rule-backed event, the deterministic parser anchors amount/type.
+            // For AI-only fallback, require exact hero OCR match or single unambiguous amount.
+            heroAmountHintCents = if (ruleEvent == null) heroAmountHintCents else null,
+            requireUnambiguousAmount = ruleEvent == null
+        ) ?: return HybridResult(ruleEvent, usedAi = true, aiNote = "ai_invalid_fallback", elapsedMs = elapsed)
 
         if (!verdict.isBill) {
-            return HybridResult(null, usedAi = true, aiNote = "ai_veto_non_bill", elapsedMs = elapsed)
+            // Never let a probabilistic model veto a bill already accepted by strict rules.
+            return if (ruleEvent != null) {
+                HybridResult(ruleEvent, usedAi = true, aiNote = "ai_veto_ignored_rule_hit", elapsedMs = elapsed)
+            } else {
+                HybridResult(null, usedAi = true, aiNote = "ai_veto_non_bill", elapsedMs = elapsed)
+            }
         }
 
         val merged = if (ruleEvent != null) {
@@ -68,13 +79,15 @@ object HybridBillAnalyzer {
             val finalAccount = ruleEvent.paymentAccount.ifBlank { verdict.paymentAccount }
             val keepRuleGenericFlag = ruleEvent.isGenericGatewayMerchant &&
                 CategoryClassifier.isGenericGatewayMerchant(finalMerchant)
+            val safeCategory = verdict.categoryName.takeIf {
+                it.isNotBlank() && LocalAiBillParser.isCategoryValidForType(it, ruleEvent.type)
+            } ?: ruleEvent.categoryName
             ruleEvent.copy(
-                type = verdict.type,
-                amountCents = verdict.amountCents,
+                // Keep deterministic parser's type, amount, and budget exclusion unchanged.
                 merchant = finalMerchant,
-                categoryName = verdict.categoryName.ifBlank { ruleEvent.categoryName },
+                categoryName = safeCategory,
                 paymentAccount = finalAccount,
-                excludeFromBudget = ruleEvent.excludeFromBudget || verdict.excludeFromBudget,
+                excludeFromBudget = ruleEvent.excludeFromBudget,
                 isGenericGatewayMerchant = keepRuleGenericFlag
             )
         } else {

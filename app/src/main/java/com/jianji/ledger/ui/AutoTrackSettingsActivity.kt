@@ -143,9 +143,28 @@ class AutoTrackSettingsActivity : AppCompatActivity() {
                 .setTitle("移除本地 AI 模型")
                 .setMessage("确认删除已导入的离线模型文件以释放手机空间吗？移除后仍可随时重新导入。")
                 .setPositiveButton("移除") { _, _ ->
-                    LocalLlmEngine.removeInstalledModel(this)
-                    refreshLocalAiSection()
-                    Toast.makeText(this, "已移除本地 AI 模型", Toast.LENGTH_SHORT).show()
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        val result = runCatching {
+                            LocalLlmEngine.removeInstalledModel(this@AutoTrackSettingsActivity)
+                        }
+                        withContext(Dispatchers.Main) {
+                            if (isFinishing || isDestroyed) return@withContext
+                            refreshLocalAiSection()
+                            result.onSuccess {
+                                Toast.makeText(
+                                    this@AutoTrackSettingsActivity,
+                                    "已移除本地 AI 模型",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }.onFailure { error ->
+                                AlertDialog.Builder(this@AutoTrackSettingsActivity)
+                                    .setTitle("移除失败")
+                                    .setMessage(error.message ?: "模型正在使用，请稍后重试")
+                                    .setPositiveButton("知道了", null)
+                                    .show()
+                            }
+                        }
+                    }
                 }
                 .setNegativeButton("取消", null)
                 .show()

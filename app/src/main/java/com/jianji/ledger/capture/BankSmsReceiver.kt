@@ -7,6 +7,7 @@ import android.provider.Telephony
 import com.jianji.ledger.capture.ai.HybridBillAnalyzer
 import com.jianji.ledger.capture.ai.LocalLlmEngine
 import com.jianji.ledger.capture.parser.BankSmsParser
+import com.jianji.ledger.capture.parser.NotificationBillParser
 import com.jianji.ledger.data.AppPreferences
 import com.jianji.ledger.model.CaptureSource
 import kotlinx.coroutines.CoroutineScope
@@ -56,15 +57,24 @@ class BankSmsReceiver : BroadcastReceiver() {
                 val events = groupedBodies.mapNotNull { (sender, bodyBuilder) ->
                     val raw = bodyBuilder.toString()
                     val ruleEvent = BankSmsParser.parse(sender, raw, latestTs)
-                    HybridBillAnalyzer.refineOrFallbackBlocking(
-                        context = appCtx,
-                        channelLabel = "银行短信($sender)",
-                        source = CaptureSource.BANK_SMS,
-                        rawText = raw,
-                        ruleEvent = ruleEvent,
-                        timestampMs = latestTs,
-                        allowFallbackWhenRuleNull = true
-                    ).event
+                    val allowAiFallback = ruleEvent == null &&
+                        !NotificationBillParser.isAiFallbackNoise(raw) &&
+                        !raw.contains("验证码") &&
+                        !raw.contains("动态码") &&
+                        smsBankCueRegex.containsMatchIn(raw)
+                    if (ruleEvent == null && !allowAiFallback) {
+                        null
+                    } else {
+                        HybridBillAnalyzer.refineOrFallbackBlocking(
+                            context = appCtx,
+                            channelLabel = "银行短信($sender)",
+                            source = CaptureSource.BANK_SMS,
+                            rawText = raw,
+                            ruleEvent = ruleEvent,
+                            timestampMs = latestTs,
+                            allowFallbackWhenRuleNull = allowAiFallback
+                        ).event
+                    }
                 }
                 if (events.isNotEmpty()) {
                     AutoCaptureCoordinator.submitCapturedBatchAsync(appCtx, events) {
@@ -77,5 +87,9 @@ class BankSmsReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+
+    companion object {
+        private val smsBankCueRegex = Regex("银行|尾号|储蓄卡|信用卡|借记卡|消费|支出|扣款|入账|转账|退款")
     }
 }

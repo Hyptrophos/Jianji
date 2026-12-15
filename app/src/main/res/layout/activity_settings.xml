@@ -189,7 +189,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
                 android:gravity="center"
-                android:text="简记 v1.0.13 · 零网络权限 · 纯本地离线记账"
+                android:text="简记 v1.0.14 · 零网络权限 · 纯本地离线记账"
                 android:textColor="@color/text_hint"
                 android:textSize="12sp" />
         </LinearLayout>

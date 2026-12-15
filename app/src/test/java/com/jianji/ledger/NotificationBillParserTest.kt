@@ -4,6 +4,7 @@ import com.jianji.ledger.capture.parser.NotificationBillParser
 import com.jianji.ledger.model.CaptureSource
 import com.jianji.ledger.model.TransactionType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -171,5 +172,14 @@ class NotificationBillParserTest {
         assertEquals(560L, parsed.amountCents)
         assertEquals("淘宝闪购极速版", parsed.merchant)
         assertEquals("购物", parsed.categoryName)
+    }
+
+    @Test
+    fun identifiesCommonAiFallbackNoiseWithoutBlockingSingleAlipayPayTitle() {
+        assertTrue(NotificationBillParser.isAiFallbackNoise("微信支付 2条支付消息"))
+        assertTrue(NotificationBillParser.isAiFallbackNoise("支付宝：送你6元话费券，点击领取"))
+        assertTrue(NotificationBillParser.isAiFallbackNoise("Monthly statement available"))
+        assertFalse(NotificationBillParser.isAiFallbackNoise("支付消息\n淘宝闪购极速版 付款成功 ¥5.60"))
+        assertFalse(NotificationBillParser.isAiFallbackNoise("微信支付 付款成功 ¥18.50 商户：咖啡店"))
     }
 }

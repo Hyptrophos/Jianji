@@ -48,6 +48,36 @@ class LocalAiBillParserTest {
     }
 
     @Test
+    fun rejectsAmbiguousMultiAmountAiFallback() {
+        val rawText = "Original price ¥40.00 Discount ¥5.00 Paid ¥35.00"
+        val reply = """{"is_bill":true,"type":"expense","amount":"35.00","merchant":"Shop","category":"购物"}"""
+        assertNull(LocalAiBillParser.parseAndValidateVerdict(reply, rawText))
+    }
+
+    @Test
+    fun heroOcrAmountMustMatchAiAmountExactly() {
+        val rawText = "Original price ¥40.00 Discount ¥5.00 Paid ¥35.00"
+        val wrong = """{"is_bill":true,"type":"expense","amount":"40.00","merchant":"Shop","category":"购物"}"""
+        val correct = """{"is_bill":true,"type":"expense","amount":"35.00","merchant":"Shop","category":"购物"}"""
+        assertNull(LocalAiBillParser.parseAndValidateVerdict(wrong, rawText, heroAmountHintCents = 3500L))
+        assertEquals(
+            3500L,
+            LocalAiBillParser.parseAndValidateVerdict(
+                correct, rawText, heroAmountHintCents = 3500L
+            )?.amountCents
+        )
+    }
+
+    @Test
+    fun isCategoryValidForTypePreventsCrossTypeCategoryLeak() {
+        assertTrue(LocalAiBillParser.isCategoryValidForType("餐饮", TransactionType.EXPENSE))
+        assertFalse(LocalAiBillParser.isCategoryValidForType("工资", TransactionType.EXPENSE))
+        assertTrue(LocalAiBillParser.isCategoryValidForType("工资", TransactionType.INCOME))
+        assertFalse(LocalAiBillParser.isCategoryValidForType("餐饮", TransactionType.INCOME))
+        assertTrue(LocalAiBillParser.isCategoryValidForType("其他", TransactionType.OTHER))
+    }
+
+    @Test
     fun rejectsInvalidOrIncompleteJsonOutputSafely() {
         assertNull(LocalAiBillParser.parseAndValidateVerdict("这不是JSON内容", "付款成功 ¥10.00"))
         assertNull(LocalAiBillParser.parseAndValidateVerdict("""{"type":"expense"}""", "付款成功 ¥10.00"))

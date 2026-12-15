@@ -27,6 +27,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -69,17 +71,23 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onCreate() {
-        super.onCreate()
-        if (!aiScope.coroutineContext[kotlinx.coroutines.Job]!!.isActive) {
+    private fun ensureAiScopeActive() {
+        val job = aiScope.coroutineContext[kotlinx.coroutines.Job]
+        if (job == null || !job.isActive) {
             aiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureAiScopeActive()
         onCreateCount++
         CaptureDiagnostics.record("无障碍", "Service onCreate (#$onCreateCount)")
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        ensureAiScopeActive()
         isServiceConnected = true
         CaptureDiagnostics.record("无障碍", "服务已连接")
     }
@@ -87,6 +95,7 @@ class PaymentAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         isServiceConnected = false
         clearPendingCallbacks()
+        aiScope.cancel()
         WeChatOcrEngine.releaseNow()
         LocalLlmEngine.releaseNow()
         return super.onUnbind(intent)
@@ -103,6 +112,7 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         clearPendingCallbacks()
+        aiScope.cancel()
         WeChatOcrEngine.releaseNow()
         LocalLlmEngine.releaseNow()
     }
@@ -257,6 +267,7 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
         val appCtx = applicationContext
         val rawJoined = texts.joinToString("\n")
+        ensureAiScopeActive()
         aiScope.launch {
             val hybrid = HybridBillAnalyzer.refineOrFallbackBlocking(
                 context = appCtx,
@@ -267,6 +278,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                 timestampMs = now,
                 allowFallbackWhenRuleNull = false
             )
+            currentCoroutineContext().ensureActive()
             val finalEvent = hybrid.event ?: return@launch
             withContext(Dispatchers.Main) {
                 val tag = if (hybrid.usedAi) "$channel+AI" else channel
@@ -361,6 +373,7 @@ class PaymentAccessibilityService : AccessibilityService() {
 
                             val appCtx = applicationContext
                             val joinedOcr = ocrLines.joinToString("\n")
+                            ensureAiScopeActive()
                             aiScope.launch {
                                 val hybrid = HybridBillAnalyzer.refineOrFallbackBlocking(
                                     context = appCtx,
@@ -372,6 +385,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                                     timestampMs = now,
                                     allowFallbackWhenRuleNull = canUseAiFallback
                                 )
+                                currentCoroutineContext().ensureActive()
                                 withContext(Dispatchers.Main) {
                                     val doneNow = System.currentTimeMillis()
                                     val finalEvent = hybrid.event

@@ -11,14 +11,36 @@ import com.jianji.ledger.data.CsvCodec
 import com.jianji.ledger.model.CaptureSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 class PaymentNotificationService : NotificationListenerService() {
 
     private var serviceJob = SupervisorJob()
     private var serviceScope = CoroutineScope(serviceJob + Dispatchers.IO)
+
+    private fun ensureServiceScopeActive() {
+        val job = serviceScope.coroutineContext[Job]
+        if (job == null || !job.isActive) {
+            serviceJob = SupervisorJob()
+            serviceScope = CoroutineScope(serviceJob + Dispatchers.IO)
+        }
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        ensureServiceScopeActive()
+    }
+
+    override fun onListenerDisconnected() {
+        serviceScope.cancel()
+        LocalLlmEngine.releaseNow()
+        super.onListenerDisconnected()
+    }
 
     override fun onDestroy() {
         serviceScope.cancel()
@@ -53,6 +75,15 @@ class PaymentNotificationService : NotificationListenerService() {
             bigText = bigText,
             timestampMs = postTime
         )
+
+        if (ruleParsed == null && NotificationBillParser.isAiFallbackNoise(fullText)) {
+            val isSystemPaySender = pkg != PaymentAccessibilityService.PKG_WECHAT ||
+                title.contains("微信支付") || title.contains("服务通知") || title.contains("微信收款助手")
+            if (isSystemPaySender) {
+                CaptureDiagnostics.record("通知监听", "已拦截非交易通知: ${fullText.replace('\n', ' ').take(48)}")
+            }
+            return
+        }
 
         if (ruleParsed == null && !LocalLlmEngine.isReady(this)) {
             if ((pkg == PaymentAccessibilityService.PKG_WECHAT || pkg == PaymentAccessibilityService.PKG_ALIPAY) &&
@@ -94,6 +125,7 @@ class PaymentNotificationService : NotificationListenerService() {
         if (ruleParsed == null && !allowAiFallback) return
 
         val appCtx = applicationContext
+        ensureServiceScopeActive()
         serviceScope.launch {
             val hybrid = HybridBillAnalyzer.refineOrFallbackBlocking(
                 context = appCtx,
@@ -104,6 +136,8 @@ class PaymentNotificationService : NotificationListenerService() {
                 timestampMs = postTime,
                 allowFallbackWhenRuleNull = allowAiFallback
             )
+            // Re-check cancellation after blocking native inference before recording any bill.
+            currentCoroutineContext().ensureActive()
             val finalEvent = hybrid.event
             if (finalEvent != null) {
                 CaptureDiagnostics.record(

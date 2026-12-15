@@ -69,6 +69,24 @@ object NotificationBillParser {
 
     fun isAllowedPackage(packageName: String): Boolean = packageName in ALLOWED_PACKAGES
 
+    /**
+     * True for non-transaction notification summaries/promotions before AI fallback.
+     * Avoids blanket-blocking bare "支付消息"/"服务消息" titles that real Alipay bills may carry.
+     */
+    fun isAiFallbackNoise(rawText: String): Boolean {
+        if (blockedNoiseRegex.containsMatchIn(rawText) || promoOrSummaryNoiseRegex.containsMatchIn(rawText)) {
+            return true
+        }
+        val normalized = rawText.lowercase().replace(Regex("\\s+"), "")
+        val denyMarkers = listOf(
+            "全部账单", "账单详情", "年度账单", "本月支出", "本月收入", "账单汇总", "月账单",
+            "领取积分", "获得积分", "积分到账",
+            "paymentmessages", "servicemessages", "monthlystatement", "annualstatement",
+            "coupon", "voucher"
+        )
+        return denyMarkers.any { normalized.contains(it) }
+    }
+
     fun parse(
         packageName: String,
         title: String,
